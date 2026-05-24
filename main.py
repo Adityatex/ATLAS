@@ -1,0 +1,551 @@
+import threading
+import base64
+import os
+import re
+import requests
+import time
+import urllib.parse
+import yaml
+import numpy as np
+import sounddevice as sd
+from core.logger import logger
+from core.brain import Brain
+from core.listener import Listener
+from core.speaker import Speaker
+from core.memory import Memory
+from core.router import IntentRouter, Intent
+from core.browser.browser_service import BrowserService
+from core.browser.task_orchestrator import TaskOrchestrator
+from core.tools.desktop_agent import DesktopToolWrapper
+from core.tools.desktop_apps import DesktopAppIntent
+from core.tools.fast_query import FastQueryHandler
+from core.persona import PersonaManager
+from core.hud_bridge import HudBridge
+from core.tools.vision_agent import VisionAgent
+from core.tools.filesystem_agent import FilesystemAgent
+from core.tools.whatsapp_agent import WhatsAppAgent
+from core.tools.gmail_agent import GmailAgent
+from core.tools.youtube_agent import YouTubeAgent
+from core.wake_word import WakeWordEngine
+from core.vad import VadDetector
+from core.tools.dispatcher import TaskDispatcher
+
+try:
+    import keyboard
+except ImportError:
+    keyboard = None
+
+class AtlasCore:
+    def __init__(self, config_path="config/settings.yaml"):
+        with open(config_path, 'r') as f:
+            self.config = yaml.safe_load(f)
+
+        self.brain = Brain(config_path)
+        self.listener = Listener(config_path)
+        self.speaker = Speaker(config_path)
+        self.memory = Memory(config_path)
+        self.router = IntentRouter(config_path)
+        self.hud = HudBridge(self, self.config)
+        
+        ww_cfg = self.config.get('wake_word', {})
+        self.vad = VadDetector(
+            speech_threshold=ww_cfg.get('vad_speech_threshold', 0.02),
+            silence_duration=ww_cfg.get('vad_silence_duration', 0.8),
+            pre_speech_timeout=ww_cfg.get('vad_pre_speech_timeout', 5.0),
+            max_record_time=ww_cfg.get('vad_max_record_time', 15.0)
+        )
+        
+        self.desktop = DesktopToolWrapper(config_path)
+        self.browser_service = BrowserService(self.config, desktop_bridge=self.desktop.bridge)
+        self.task_orchestrator = TaskOrchestrator(self.browser_service, self.brain.cloud_client, self.brain.local_client)
+        
+        self.files = FilesystemAgent()
+        self.whatsapp = WhatsAppAgent()
+        self.gmail = GmailAgent()
+        self.youtube_agent = YouTubeAgent()
+        self.fast_query = FastQueryHandler()
+        self.vision = VisionAgent()
+        logger.info("Vision stream is off by default; screen capture will run only for vision tasks.")
+
+        # Persona system
+        persona_cfg = self.config.get("persona", {})
+        self.persona = PersonaManager(
+            brain=self.brain,
+            db_path=persona_cfg.get("db_path"),
+            default=persona_cfg.get("default", "butler"),
+            speaker=self.speaker,
+        )
+        
+        try:
+            from core.tools.spotify_agent import SpotifyAgent
+            self.spotify = SpotifyAgent()
+        except:
+            self.spotify = None
+
+        self.android = None
+        self.wake_engine = WakeWordEngine(self.config, on_wake=self._on_wake_word)
+        
+        self._mode = "idle" 
+        self._mode_lock = threading.Lock()
+        self._chime_path = self.config['wake_word']['chime_path']
+        self._ensure_chime()
+        
+        self.active_context = None
+        self.pending_input_task = None
+        self.last_assistant_result = None
+        self.status_speech_thread = None
+        
+        self.task_thread = None
+        self.task_stop_event = threading.Event()
+        self.browser_hide_timer = None
+
+    def start(self):
+        logger.info("ATLAS Core starting...")
+        self._warm_up_models()
+        self.hud.on_command = self.handle_hud_command
+        self.hud.on_confirm = self.handle_hud_confirm
+        self.hud.on_deny = self.handle_hud_deny
+        self.hud.start()
+        self.desktop.start_background_services()
+        self.wake_engine.start()
+        logger.info(f"Wake word armed: {self.wake_engine.stats}")
+        if keyboard is not None:
+            keyboard.add_hotkey(self.config['system']['hotkey'], self._on_wake_word)
+            logger.info(f"Hotkey armed: {self.config['system']['hotkey']}")
+        else:
+            logger.warning("keyboard module not available; global hotkey disabled.")
+
+        try:
+            while True: time.sleep(1)
+        except KeyboardInterrupt: self.stop()
+
+    def stop(self):
+        self.wake_engine.stop()
+        self.vision.stop_stream()
+        self.browser_service.stop()
+        self.desktop.stop_background_services()
+        os._exit(0)
+
+    def _on_wake_word(self):
+        with self._mode_lock:
+            if self._mode != "idle":
+                logger.info(f"Wake trigger ignored because ATLAS is currently {self._mode}.")
+                return
+            self._mode = "listening"
+        logger.info("Wake trigger accepted. ATLAS is listening now.")
+        self.hud.set_microphone(active=True, level=85, device=self._microphone_device_name())
+        threading.Thread(target=self._play_chime, daemon=True).start()
+        threading.Thread(target=self._capture_and_process, daemon=True).start()
+
+    def _capture_and_process(self):
+        cap_stop = threading.Event()
+        self.wake_engine.pause()
+        logger.info("Capture started. VAD is watching for speech and silence.")
+        try:
+            got_speech = self.listener.record_until_silence(cap_stop, self.vad)
+        except Exception as exc:
+            logger.error(f"Capture failed: {exc}")
+            got_speech = False
+
+        if not got_speech:
+            logger.info("Capture ended with no speech. Resetting VAD and re-arming wake word.")
+            self.hud.set_microphone(active=False, level=12)
+            with self._mode_lock: self._mode = "idle"
+            self.vad.reset()
+            logger.info(f"VAD reset: {self.vad.stats}")
+            self.wake_engine.resume()
+            return
+
+        with self._mode_lock: self._mode = "processing"
+        logger.info("Speech captured. Transcribing microphone audio...")
+        try:
+            text = self.listener.transcribe()
+            logger.info(f"Microphone transcription: {text or '<empty>'}")
+            if text and len(text.strip()) > 1:
+                self._handle_input_text(text, source="speech")
+            else:
+                logger.info("Transcription was empty. Resetting VAD and re-arming wake word.")
+                self.wake_engine.resume()
+        except Exception as exc:
+            logger.error(f"Pipeline error: {exc}")
+            self.wake_engine.resume()
+        finally:
+            self.vad.reset()
+            logger.info(f"VAD reset: {self.vad.stats}")
+            with self._mode_lock: self._mode = "idle"
+
+    def _handle_input_text(self, text, source="voice"):
+        cleaned = (text or "").strip()
+        if not cleaned: return
+        logger.info(f"Input received from {source}: {cleaned}")
+
+        if cleaned.lower() in {"stop", "cancel", "abort", "quiet"}:
+            self._abort_current_task()
+            self.speaker.speak("Stopping.")
+            self.active_context = None
+            self.pending_input_task = None
+            self.wake_engine.resume()
+            return
+
+        if self.active_context:
+            ctx = self.active_context
+            self.active_context = None
+            
+            if self._is_rejection(cleaned):
+                self.handle_hud_deny()
+                return
+
+            is_confirmed = self._is_confirmation(cleaned)
+            task_type = ctx.get("task")
+            orig_text = ctx.get("text")
+            orig_data = ctx.get("data")
+
+            if task_type == "youtube":
+                logger.info(f"Routing YouTube follow-up: '{cleaned}'")
+                self._start_task(self._process_youtube_task, cleaned, confirmed=is_confirmed, data_override=orig_data)
+            elif task_type == "gmail":
+                logger.info(f"Routing Gmail follow-up: '{cleaned}'")
+                self._start_task(self._process_gmail_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
+            elif task_type == "desktop":
+                self._start_task(self._process_desktop_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
+            return
+
+        if self.pending_input_task:
+            task_text, action, data = self.pending_input_task
+            self.pending_input_task = None
+            if action == "whatsapp_send":
+                data["message"] = cleaned
+                self._start_task(self._process_desktop_task, task_text, data_override=data)
+            return
+
+        self._start_task(self._process_pipeline, cleaned, source=source)
+
+    def _trigger_followup_if_needed(self):
+        if self.active_context or self.pending_input_task:
+            time.sleep(0.4)
+            self._start_followup_listening()
+
+    def _start_followup_listening(self):
+        with self._mode_lock:
+            if self._mode != "idle":
+                logger.info(f"Follow-up listening skipped because ATLAS is currently {self._mode}.")
+                return
+            self._mode = "listening"
+        logger.info("Follow-up listening started.")
+        self.hud.set_microphone(active=True, level=72, device=self._microphone_device_name())
+        threading.Thread(target=self._capture_and_process, daemon=True).start()
+
+    def handle_hud_command(self, text):
+        self._handle_input_text(text, source="hud")
+
+    def handle_hud_confirm(self):
+        if self.active_context:
+            self._handle_input_text("yes")
+        
+    def handle_hud_deny(self):
+        self.active_context = None
+        self.pending_input_task = None
+        self.hud.clear_pending_action()
+        self.speaker.speak("Cancelled.")
+
+    def _start_task(self, func, *args, **kwargs):
+        self._abort_current_task()
+        self.task_stop_event.clear()
+        self.task_thread = threading.Thread(target=func, args=args, kwargs={**kwargs, 'stop_event': self.task_stop_event} if 'stop_event' in func.__code__.co_varnames else kwargs)
+        self.task_thread.start()
+
+    def _abort_current_task(self):
+        self.task_stop_event.set()
+        sd.stop()
+        self.hud.clear_pending_action()
+        
+    def _process_pipeline(self, text, stop_event=None, source="speech"):
+        task_flow_finalized = False
+        try:
+            self.hud.add_conversation("system", "Pipeline", f"Input: {text}")
+            logger.info(f"Pipeline started: source={source}, text={text}")
+            classification = self.router.classify(text)
+            intent = classification["intent"]
+            logger.info(f"Gatekeeper route: {intent} (raw={classification})")
+            
+            if intent == Intent.STOP_ACTION.value:
+                self._abort_current_task()
+                self.speaker.speak("Stopping.")
+                return
+
+            if classification.get("path") in {"fast", "llm_tool"} and self._dispatch_tool_route(text, classification, stop_event):
+                task_flow_finalized = True
+                return
+
+            if intent == Intent.VISION_SCREEN.value:
+                TaskDispatcher.process_vision_screen_task(self, text, stop_event)
+                task_flow_finalized = True
+                return
+
+            if intent == Intent.VISION_CAMERA.value:
+                TaskDispatcher.process_vision_camera_task(self, text, stop_event)
+                task_flow_finalized = True
+                return
+
+            memory_context = self.memory.get_context(text, limit=3)
+            response = self.brain.generate_response(text, route=intent, memory_context=memory_context)
+            
+            rem_patterns = [
+                r"<REMEMBER>(.*?)</REMEMBER>",
+                r"\(REMEMBER:\s*(.*?)\)"
+            ]
+            
+            memory_saved = False
+            for pattern in rem_patterns:
+                rem_match = re.search(pattern, response, re.IGNORECASE)
+                if rem_match:
+                    fact = rem_match.group(1).strip()
+                    self.memory.save_fact(fact)
+                    logger.info(f"Learned new fact: {fact}")
+                    response = re.sub(pattern, "", response, flags=re.IGNORECASE).strip()
+                    memory_saved = True
+            
+            if memory_saved and not response:
+                response = "Got it."
+
+            if "TOOL:" in response:
+                self._execute_local_tool(response, text, stop_event)
+            elif intent == Intent.ROUTE_LOCAL_TOOL.value:
+                if not (stop_event and stop_event.is_set()):
+                    self.speaker.speak(response)
+            elif intent == Intent.ROUTE_CLOUD_COMPLEX.value:
+                if not (stop_event and stop_event.is_set()): self.speaker.speak(response)
+            else:
+                if not (stop_event and stop_event.is_set()): self.speaker.speak(response)
+                
+            self.memory.record_conversation(text, response)
+            
+        except Exception as e:
+            logger.error(f"Pipeline error: {e}")
+        finally:
+            if not task_flow_finalized:
+                self._finalize_task_flow(stop_event)
+
+    def _dispatch_tool_route(self, text, classification, stop_event=None):
+        intent = classification.get("intent", "")
+        tool = classification.get("tool", intent)
+        data = classification.get("data") or {}
+        logger.info(f"Dispatching tool route: tool={tool}, intent={intent}, data={data}")
+
+        if intent == Intent.PERSONA_SWITCH.value:
+            target_persona = data.get("persona")
+            if target_persona:
+                ack = self.persona.switch(target_persona)
+                if not (stop_event and stop_event.is_set()):
+                    self.speaker.speak(ack)
+            else:
+                if not (stop_event and stop_event.is_set()):
+                    self.speaker.speak("I'm not sure which mode to switch to.")
+            return True
+
+        if intent == Intent.GENERAL_CHAT.value:
+            return False
+
+        if intent == Intent.PERSONA_SWITCH.value:
+            persona_key = data.get("persona", "butler")
+            ack = self.persona.switch(persona_key)
+            if not (stop_event and stop_event.is_set()):
+                self.speaker.speak(ack)
+            TaskDispatcher.finalize_task_flow(self, stop_event)
+            return True
+
+        if intent == Intent.DESKTOP_VOLUME.value:
+            payload = {"app": "system", **data}
+            if "action" not in payload:
+                payload["action"] = tool
+            TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=payload)
+            return True
+
+        if intent in (Intent.SPOTIFY_PLAY.value, Intent.SPOTIFY_CONTROL.value):
+            payload = {"app": "spotify", **data}
+            if intent == Intent.SPOTIFY_PLAY.value:
+                payload.setdefault("action", "play")
+            TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=payload)
+            return True
+
+        if intent == Intent.WHATSAPP_SEND.value:
+            payload = {"app": "whatsapp", "action": "send", **data}
+            TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=payload)
+            return True
+
+        if intent in (Intent.DESKTOP_LAUNCH.value, Intent.DESKTOP_HOTKEY.value, Intent.DESKTOP_FILE.value, Intent.DESKTOP_WORKFLOW.value, Intent.DESKTOP_CONTROL.value):
+            TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=data)
+            return True
+
+        if intent in (Intent.YOUTUBE_PLAY.value, Intent.YOUTUBE_SEARCH.value):
+            payload = {"action": data.get("action", "play"), **data}
+            TaskDispatcher.process_youtube_task(self, text, stop_event=stop_event, data_override=payload)
+            return True
+
+        if intent in (Intent.GMAIL_CHECK.value, Intent.GMAIL_SEND.value):
+            payload = dict(data)
+            if intent == Intent.GMAIL_CHECK.value:
+                payload.setdefault("action", "check")
+            if intent == Intent.GMAIL_SEND.value:
+                payload.setdefault("action", "send")
+                if "recipient" in payload and "to" not in payload:
+                    payload["to"] = payload.pop("recipient")
+            TaskDispatcher.process_gmail_task(self, text, stop_event=stop_event, data_override=payload or None)
+            return True
+
+        if intent in (Intent.BROWSER_SEARCH.value, Intent.BROWSER_OPEN_URL.value, Intent.BROWSER_EXTRACT.value):
+            TaskDispatcher.process_browser_task(self, data.get("query") or data.get("url") or text, stop_event=stop_event)
+            return True
+
+        if intent == Intent.FAST_QUERY.value:
+            TaskDispatcher.process_fast_query(self, data.get("query") or text, stop_event=stop_event)
+            return True
+
+        if intent == Intent.VISION_SCREEN.value:
+            TaskDispatcher.process_vision_screen_task(self, data.get("question") or text, stop_event=stop_event)
+            return True
+
+        if intent == Intent.VISION_CAMERA.value:
+            TaskDispatcher.process_vision_camera_task(self, data.get("question") or text, stop_event=stop_event)
+            return True
+
+        return False
+
+    def _naturalize(self, text):
+        if not text or text.endswith("?") or len(text) < 5:
+            return text
+        try:
+            return self.brain.naturalize(text)
+        except Exception:
+            return text
+
+    def _parse_brain_params(self, tool_text):
+        after_name = re.sub(r"^TOOL:\s*[a-zA-Z_]+", "", tool_text).strip()
+        pairs = re.findall(r'(\w+)=([\w+\-%.]+)', after_name)
+        if not pairs:
+            return None
+        return {k: urllib.parse.unquote_plus(v) for k, v in pairs}
+
+    def _brain_params_to_data_override(self, brain_params):
+        if not brain_params:
+            return None
+
+        query = brain_params.get("track") or brain_params.get("song") or brain_params.get("query")
+        if query:
+            override = {"query": query, "type": "track"}
+            artist = brain_params.get("artist")
+            if artist:
+                override["query"] = f"{query} {artist}"
+                override["artist"] = artist
+            if brain_params.get("album"):
+                override["query"] = brain_params["album"]
+                override["type"] = "album"
+            return override
+
+        album = brain_params.get("album")
+        if album:
+            return {"query": album, "type": "album"}
+
+        playlist = brain_params.get("playlist")
+        if playlist:
+            lower = playlist.lower().replace("_", " ")
+            if lower in ("liked songs", "saved songs", "my library"):
+                return None
+            return {"query": playlist, "type": "playlist"}
+
+        return None
+
+    def _execute_local_tool(self, tool_text, original_text, stop_event=None):
+        TaskDispatcher.execute_local_tool(self, tool_text, original_text, stop_event)
+
+    def _execute_spotify_tool(self, tool_name, original_text, stop_event=None):
+        TaskDispatcher.execute_spotify_tool(self, tool_name, original_text, stop_event)
+
+    def _finalize_task_flow(self, stop_event=None):
+        TaskDispatcher.finalize_task_flow(self, stop_event)
+
+    def _process_youtube_task(self, text, stop_event=None, confirmed=False, data_override=None):
+        TaskDispatcher.process_youtube_task(self, text, stop_event, confirmed, data_override)
+
+    def _process_gmail_task(self, text, stop_event=None, confirmed=False, data_override=None):
+        TaskDispatcher.process_gmail_task(self, text, stop_event, confirmed, data_override)
+
+    def _process_desktop_task(self, text, stop_event=None, confirmed=False, data_override=None):
+        TaskDispatcher.process_desktop_task(self, text, stop_event, confirmed, data_override)
+
+    def _process_browser_task(self, text, stop_event=None):
+        TaskDispatcher.process_browser_task(self, text, stop_event)
+
+    def _process_fast_query(self, text, stop_event=None):
+        TaskDispatcher.process_fast_query(self, text, stop_event)
+
+    def _process_general_chat(self, text, stop_event=None):
+        TaskDispatcher.process_general_chat(self, text, stop_event)
+
+    def _process_vision_screen_task(self, text, stop_event=None):
+        TaskDispatcher.process_vision_screen_task(self, text, stop_event)
+
+    def _process_vision_camera_task(self, text, stop_event=None):
+        TaskDispatcher.process_vision_camera_task(self, text, stop_event)
+
+    def _warm_up_models(self):
+        logger.info("Starting model warm-up...")
+        for attempt in range(3):
+            try:
+                self.brain.warmup()
+                break
+            except Exception as e:
+                if attempt < 2:
+                    logger.warning(f"Brain warm-up attempt {attempt+1} failed, retrying... ({e})")
+                    time.sleep(2.0)
+                else:
+                    logger.warning(f"Brain warm-up failed after 3 attempts: {e}")
+        try:
+            self.router.warmup()
+            logger.info("All models warmed up and ready.")
+        except Exception as e:
+            logger.warning(f"Gatekeeper warm-up failed: {e}")
+
+    def _play_chime(self):
+        try:
+            import winsound
+            import os
+            abs_path = os.path.abspath(self._chime_path)
+            winsound.PlaySound(abs_path, winsound.SND_FILENAME)
+        except: pass
+
+    def _ensure_chime(self):
+        if os.path.exists(self._chime_path): return
+        try:
+            import scipy.io.wavfile as wav_write
+            os.makedirs(os.path.dirname(self._chime_path), exist_ok=True)
+            fs, duration = 22050, 0.28
+            t = np.linspace(0, duration, int(fs * duration), endpoint=False)
+            tone = np.sin(2 * np.pi * 880.0 * t)
+            chime = (tone * 0.6 * 32767).astype(np.int16)
+            wav_write.write(self._chime_path, fs, chime)
+        except: pass
+
+    def _microphone_device_name(self):
+        try: return self.config.get("audio", {}).get("input_device", "Default")
+        except: return "Default"
+
+    def _remember_assistant_result(self, res):
+        if res: self.last_assistant_result = res
+
+    def _speak_status_async(self, text):
+        self._wait_for_status_speech(0.1)
+        self.status_speech_thread = threading.Thread(target=self.speaker.speak, args=(text,), daemon=True)
+        self.status_speech_thread.start()
+
+    def _wait_for_status_speech(self, timeout=None):
+        if self.status_speech_thread and self.status_speech_thread.is_alive():
+            self.status_speech_thread.join(timeout=timeout)
+
+    def _is_confirmation(self, text):
+        return re.sub(r"[^\w\s]", "", text).strip().lower() in {"yes", "yeah", "yep", "confirm", "do it", "sure", "watch it", "play it", "ok", "okay"}
+
+    def _is_rejection(self, text):
+        return re.sub(r"[^\w\s]", "", text).strip().lower() in {"no", "nope", "cancel", "stop", "dont", "abort"}
+
+if __name__ == "__main__": AtlasCore().start()

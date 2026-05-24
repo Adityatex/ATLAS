@@ -1,0 +1,21 @@
+{
+  "name": "atlas-hud",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Secure Electron HUD for the ATLAS assistant",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "start": "set ELECTRON_RUN_AS_NODE=& electron .",
+    "dev": "set ELECTRON_RUN_AS_NODE=& electron .",
+    "launch": "C:/Users/ACER/.local/bin/python3.14.exe launch_atlas.py"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.0.20",
+    "@fontsource/space-grotesk": "^5.0.20"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-reloader": "^1.2.3",
+    "opencode-ai": "^1.14.46"
+  }
+}

@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ATLAS HUD v1.0</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Orbitron:wght@400;500;700;900&family=Rajdhani:wght@500;600;700&family=Fira+Code:wght@300;400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script defer src="renderer.js"></script>
+</head>
+<body class="atlas-ui">
+    <!-- Optical FX Layers -->
+    <div class="optical-layer base-gradient"></div>
+
+    <div id="app" class="hud-container">
+        <!-- TOP NAVIGATION BRIDGE -->
+        <header class="top-bridge">
+            <div class="bridge-left">
+                <div class="menu-trigger">
+                    <span class="bar"></span><span class="bar"></span><span class="bar"></span>
+                </div>
+                <div class="atlas-logo">
+                    <svg viewBox="0 0 100 100" class="logo-svg">
+                        <polygon points="50,5 95,25 95,75 50,95 5,75 5,25" class="hex-border"/>
+                        <circle cx="50" cy="50" r="15" class="core-dot"/>
+                    </svg>
+                </div>
+                <div class="version-label">
+                    <div class="brand-row">
+                        <span class="brand">ATLAS</span>
+                        <span class="ver">v1.0</span>
+                    </div>
+                    <span class="sub-ver">AIGX-Z.OS</span>
+                </div>
+            </div>
+
+            <div class="bridge-center">
+                <div class="date-time-cluster">
+                    <span id="current-date" class="date-val">MAY 24, 2025</span>
+                    <span class="separator">|</span>
+                    <span id="day-display" class="day-val">SATURDAY</span>
+                    <span class="separator">|</span>
+                    <span id="current-time" class="time-val">10:42 PM</span>
+                </div>
+            </div>
+
+            <div class="bridge-right">
+                <div class="system-icons">
+                    <button class="sys-icon" id="focus-toggle" title="Toggle Focus Mode"><i data-lucide="eye"></i></button>
+                    <button class="sys-icon" id="mic-pill" title="Microphone"><i data-lucide="mic"></i></button>
+                    <button class="sys-icon" id="vision-pill" title="Vision"><i data-lucide="camera"></i></button>
+                    <button class="sys-icon" title="Mute"><i data-lucide="volume-x"></i></button>
+                    <button class="sys-icon" title="Signal"><i data-lucide="signal"></i></button>
+                    <div class="battery-status">
+                        <span class="bat-level">100%</span>
+                        <div class="bat-icon"><div class="bat-fill"></div></div>
+                    </div>
+                    <button class="sys-icon min-btn" id="minimize-tray" title="Minimize"><i data-lucide="minus"></i></button>
+                </div>
+            </div>
+            
+            <!-- Geometric Struts -->
+            <div class="strut-line sl"></div>
+            <div class="strut-line sr"></div>
+        </header>
+
+        <main class="hud-workspace">
+            <!-- LEFT PANEL ASSEMBLY -->
+            <aside class="left-assembly">
+                <nav class="nav-sidebar">
+                    <button class="nav-item active" data-mode-button="home"><i data-lucide="home"></i></button>
+                    <button class="nav-item" data-mode-button="chat"><i data-lucide="message-square"></i></button>
+                    <button class="nav-item" data-mode-button="vision"><i data-lucide="scan-eye"></i></button>
+                    <button class="nav-item" data-mode-button="agent"><i data-lucide="globe"></i></button>
+                    <button class="nav-item" data-mode-button="auto"><i data-lucide="folder-kanban"></i></button>
+                    <button class="nav-item" data-mode-button="system"><i data-lucide="terminal"></i></button>
+                    <button class="nav-item" data-mode-button="config"><i data-lucide="settings"></i></button>
+                    <button class="nav-item pwr-off" id="minimize-button"><i data-lucide="power"></i></button>
+                </nav>
+
+                <div class="left-content">
+                    <!-- System Status -->
+                    <section class="hud-module system-status">
+                        <header class="module-header">
+                            <span class="title">SYSTEM STATUS</span>
+                        </header>
+                        <div class="gauge-container">
+                            <div class="gauge-item" id="cpu-mini" style="--value: 23">
+                                <div class="gauge-ring">
+                                    <svg viewBox="0 0 100 100">
+                                        <circle cx="50" cy="50" r="45" class="bg"/>
+                                        <circle cx="50" cy="50" r="45" class="val"/>
+                                    </svg>
+                                    <span class="percent">23%</span>
+                                </div>
+                                <span class="label">CPU</span>
+                            </div>
+                            <div class="gauge-item" id="ram-mini" style="--value: 45">
+                                <div class="gauge-ring">
+                                    <svg viewBox="0 0 100 100">
+                                        <circle cx="50" cy="50" r="45" class="bg"/>
+                                        <circle cx="50" cy="50" r="45" class="val"/>
+                                    </svg>
+                                    <span class="percent">45%</span>
+                                </div>
+                                <span class="label">RAM</span>
+                            </div>
+                            <div class="gauge-item" id="gpu-mini" style="--value: 10">
+                                <div class="gauge-ring">
+                                    <svg viewBox="0 0 100 100">
+                                        <circle cx="50" cy="50" r="45" class="bg"/>
+                                        <circle cx="50" cy="50" r="45" class="val"/>
+                                    </svg>
+                                    <span class="percent">10%</span>
+                                </div>
+                                <span class="label">GPU</span>
+                            </div>
+                            <div class="gauge-item" id="disk-mini" style="--value: 62">
+                                <div class="gauge-ring">
+                                    <svg viewBox="0 0 100 100">
+                                        <circle cx="50" cy="50" r="45" class="bg"/>
+                                        <circle cx="50" cy="50" r="45" class="val"/>
+                                    </svg>
+                                    <span class="percent">62%</span>
+                                </div>
+                                <span class="label">DISK</span>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Memory Core -->
+                    <section class="hud-module memory-core">
+                        <header class="module-header">
+                            <span class="title">MEMORY CORE</span>
+                        </header>
+                        <div class="memory-list" id="memory-list">
+                            <div class="memory-item">
+                                <span class="mem-icon"><i data-lucide="layers"></i></span>
+                                <div class="mem-text">
+                                    <p>You asked about quantum computing</p>
+                                    <span class="mem-time">10:32 PM</span>
+                                </div>
+                            </div>
+                        </div>
+                        <button class="view-more">VIEW FULL MEMORY</button>
+                    </section>
+
+                    <!-- Quick Access -->
+                    <section class="hud-module quick-access">
+                        <header class="module-header">
+                            <span class="title">QUICK ACCESS</span>
+                        </header>
+                        <div class="quick-grid">
+                            <button class="quick-btn" data-command="open browser">
+                                <span class="btn-icon"><i data-lucide="external-link"></i></span> OPEN BROWSER
+                            </button>
+                            <button class="quick-btn" data-command="take notes">
+                                <span class="btn-icon"><i data-lucide="pen-tool"></i></span> TAKE NOTES
+                            </button>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- Spotify Integrated -->
+                <section class="hud-module media-player-module" id="spotify-player">
+                        <header class="module-header">
+                            <span class="title">SPOTIFY</span>
+                        </header>
+                        <div class="player-content">
+                            <div class="album-art" id="spotify-art" style="background-image: url('assets/interstellar_album.png');"></div>
+                            <div class="track-meta">
+                                <span class="track-name" id="spotify-track">Interstellar</span>
+                                <span class="artist-name" id="spotify-artist">Hans Zimmer</span>
+                                <div class="seek-bar-container">
+                                    <div class="seek-bar"><div class="seek-fill" id="spotify-seek-fill"></div></div>
+                                    <div class="time-meta"><span id="spotify-current-time">01:23</span><span id="spotify-total-time">05:42</span></div>
+                                </div>
+                            </div>
+                            <div class="playback-controls">
+                                <button class="p-btn" id="spotify-prev"><i data-lucide="skip-back"></i></button>
+                                <button class="p-btn play" id="spotify-toggle"><i data-lucide="pause"></i></button>
+                                <button class="p-btn" id="spotify-next"><i data-lucide="skip-forward"></i></button>
+                            </div>
+                        </div>
+                    </section>
+            </aside>
+
+            <!-- CENTRAL CORE ASSEMBLY -->
+            <section class="central-core">
+                <div class="welcome-label">
+                    <h2 id="greeting">HELLO, ADITYA</h2>
+                    <p id="connection-label">HOW CAN I HELP YOU TODAY?</p>
+                </div>
+
+                <div class="main-lens-assembly">
+                    <div class="lens-rings">
+                        <div class="lens-ring r1"></div>
+                        <div class="lens-ring r2"></div>
+                        <div class="lens-ring r3"></div>
+                        <div class="lens-ring r4"></div>
+                    </div>
+                    <div class="lens-content">
+                        <h1 class="atlas-text">ATLAS</h1>
+                        <span id="reactor-status" class="online-status">ONLINE</span>
+                        <div class="audio-visualizer" id="top-wave">
+                            <div class="v-bar"></div><div class="v-bar"></div><div class="v-bar"></div>
+                            <div class="v-bar"></div><div class="v-bar"></div><div class="v-bar"></div>
+                            <div class="v-bar"></div><div class="v-bar"></div><div class="v-bar"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="analyzing-tag">ANALYZING...</div>
+
+                <div class="bottom-command-bar" id="command-core">
+                    <div class="cmd-inner">
+                        <button class="cmd-mic" id="mic-toggle"><i data-lucide="mic"></i></button>
+                        <input type="text" id="chat-input" placeholder="COMMAND ADITYA..." autocomplete="off">
+                        <button class="cmd-send" id="send-button"><i data-lucide="send"></i></button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- RIGHT PANEL ASSEMBLY -->
+            <aside class="side-panel right-panel">
+                <div class="panel-content">
+                    <!-- Nova Vision -->
+                    <section class="hud-module nova-vision">
+                        <header class="module-header">
+                            <span class="title">ATLAS VISION</span>
+                            <span class="live-tag" id="mini-live">● LIVE</span>
+                        </header>
+                        <div class="vision-viewport" id="vision-feed">
+                            <div class="corners">
+                                <span class="c tl"></span><span class="c tr"></span>
+                                <span class="c bl"></span><span class="c br"></span>
+                            </div>
+                            <div class="scanline-fx"></div>
+                            <div id="feed-msg" class="no-signal">NO SIGNAL</div>
+                        </div>
+                        <p class="vision-caption" id="vision-summary">I see a laptop on a desk, a lamp, and a plant.</p>
+                        <div class="vision-controls">
+                            <span class="v-icon"><i data-lucide="search"></i></span>
+                            <span class="v-icon"><i data-lucide="target"></i></span>
+                        </div>
+                    </section>
+
+                    <!-- Current Task -->
+                    <section class="hud-module current-task">
+                        <header class="module-header">
+                            <span class="title">CURRENT TASK</span>
+                            <span class="close-x">×</span>
+                        </header>
+                        <div class="task-body">
+                            <div class="task-info">
+                                <h4 id="task-name">Vision Task</h4>
+                                <p id="task-subtext">What's in front of me?</p>
+                                <div class="task-status">
+                                    <span>Task Completed</span>
+                                    <span class="check-mark">✔</span>
+                                </div>
+                            </div>
+                            <div class="task-progress-ring" id="task-progress" style="--value: 100">
+                                <svg viewBox="0 0 100 100">
+                                    <circle cx="50" cy="50" r="40" class="bg"/>
+                                    <circle cx="50" cy="50" r="40" class="val"/>
+                                </svg>
+                                <span id="task-percent">100%</span>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Weather -->
+                    <section class="hud-module weather-module">
+                        <header class="module-header">
+                            <span class="title">WEATHER</span>
+                            <span class="close-x">×</span>
+                        </header>
+                        <div class="weather-grid">
+                            <div class="weather-main">
+                                <span class="w-icon"><i data-lucide="cloud"></i></span>
+                                <div class="w-temp">
+                                    <span class="val">28</span><span class="unit">°C</span>
+                                    <p class="cond">Partly Cloudy</p>
+                                </div>
+                            </div>
+                            <div class="weather-details">
+                                <p>Humidity: 62%</p>
+                                <p>Wind: 14 km/h</p>
+                                <p>Feels like: 30°C</p>
+                            </div>
+                        </div>
+                        <footer class="weather-footer">New Delhi, India</footer>
+                    </section>
+
+                    <!-- Phone Status -->
+                    <section class="hud-module phone-module">
+                        <header class="module-header">
+                            <span class="title">DEVICE LINK</span>
+                            <span class="live-tag phone-status-dot" id="phone-status-dot">○ WAITING</span>
+                        </header>
+                        <div class="phone-grid">
+                            <div class="phone-battery">
+                                <div class="gauge-ring phone-bat-ring" id="phone-battery-gauge" style="--value: 0">
+                                    <svg viewBox="0 0 100 100">
+                                        <circle cx="50" cy="50" r="40" class="bg"/>
+                                        <circle cx="50" cy="50" r="40" class="val"/>
+                                    </svg>
+                                    <span class="percent" id="phone-bat-text">--%</span>
+                                </div>
+                                <span class="label"><i data-lucide="smartphone"></i></span>
+                            </div>
+                            <div class="phone-notifications">
+                                <div class="notif-header">LATEST ALERT</div>
+                                <div class="notif-content" id="phone-notif-ticker">
+                                    <span class="n-app" id="phone-notif-app">System</span>
+                                    <span class="n-text" id="phone-notif-text">Waiting for device link...</span>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Notifications -->
+                    <section class="hud-module notifications">
+                        <header class="module-header">
+                            <span class="title">NOTIFICATIONS</span>
+                            <span class="close-x">×</span>
+                        </header>
+                        <div class="notif-list">
+                            <div class="notif-item">
+                                <span class="n-icon"><i data-lucide="battery-charging"></i></span>
+                                <span class="n-text">Battery fully charged</span>
+                                <span class="n-time">10:21 PM</span>
+                            </div>
+                            <div class="notif-item">
+                                <span class="n-icon"><i data-lucide="refresh-cw"></i></span>
+                                <span class="n-text">System update available</span>
+                                <span class="n-time">Yesterday</span>
+                            </div>
+                            <div class="notif-item">
+                                <span class="n-icon"><i data-lucide="calendar"></i></span>
+                                <span class="n-text">Meeting with team at 11 AM</span>
+                                <span class="n-time">Tomorrow</span>
+                            </div>
+                        </div>
+                        <button class="clear-notif">CLEAR ALL</button>
+                    </section>
+                </div>
+            </aside>
+        </main>
+    </div>
+</body>
+</html>

@@ -1,0 +1,379 @@
+const ui = {
+  latest: null,
+  mode: 'home',
+  dormant: false,
+  clickThrough: false,
+  voicePhase: 0,
+};
+
+function $(id) {
+  return document.getElementById(id);
+}
+
+function clamp(value, min = 0, max = 100) {
+  return Math.max(min, Math.min(max, Number(value) || 0));
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function setText(id, value) {
+  const element = $(id);
+  if (element) {
+    element.textContent = value;
+  }
+}
+
+function formatClock() {
+  const now = new Date();
+  setText('current-time', now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }));
+  setText(
+    'current-date',
+    now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).toUpperCase(),
+  );
+}
+
+function setMode(mode) {
+  ui.mode = mode;
+  const app = $('app');
+  if (app) app.dataset.mode = mode;
+
+  document.querySelectorAll('[data-mode-button]').forEach((button) => {
+    button.classList.toggle('active', button.dataset.modeButton === mode);
+  });
+
+  document.querySelectorAll('[data-view]').forEach((view) => {
+    const active = view.dataset.view === mode || (mode === 'config' && view.dataset.view === 'config');
+    view.classList.toggle('active', active);
+  });
+}
+
+async function setDormant(dormant) {
+  ui.dormant = dormant;
+  const app = $('app');
+  if (app) {
+    app.classList.toggle('is-dormant', dormant);
+    app.classList.toggle('is-active', !dormant);
+  }
+  if (window.atlasHud?.setHudMode) {
+    await window.atlasHud.setHudMode(dormant ? 'dormant' : 'active');
+  }
+}
+
+async function setClickThrough(enabled) {
+  ui.clickThrough = enabled;
+  const lock = $('click-lock');
+  if (lock) {
+    lock.textContent = enabled ? 'PASS' : 'LOCK';
+    lock.title = enabled ? 'Click-through enabled' : 'ATLAS intercepts clicks';
+  }
+  if (window.atlasHud?.setClickThrough) {
+    await window.atlasHud.setClickThrough(enabled);
+  }
+}
+
+function updatePill(id, text, state) {
+  const pill = $(id);
+  if (!pill) return;
+  pill.textContent = text;
+  pill.classList.toggle('ok', state === 'ok');
+  pill.classList.toggle('alert', state === 'alert');
+}
+
+function updateRing(id, value) {
+  const element = $(id);
+  if (element) {
+    element.style.setProperty('--value', String(Math.round(clamp(value))));
+  }
+}
+
+function renderConnection(nextState) {
+  const connection = nextState.connection || {};
+  const connected = connection.status === 'connected';
+  setText('connection-label', connected ? 'HUD connected to local assistant' : 'Waiting for Python backend');
+  setText('reactor-status', connected ? 'ONLINE' : 'OFFLINE');
+  updatePill('model-pill', nextState.system?.model || 'LLM LOCAL', connected ? 'ok' : 'alert');
+}
+
+function renderTopStatus(nextState) {
+  const mic = nextState.microphone || {};
+  const vision = nextState.vision || nextState.camera || {};
+  const browser = nextState.browser || {};
+
+  updatePill('mic-pill', mic.active ? 'MIC ON' : 'MIC OFF', mic.active ? 'ok' : '');
+  updatePill(
+    'vision-pill',
+    vision.status && vision.status !== 'standby' ? 'VISION ON' : 'VISION OFF',
+    vision.status && vision.status !== 'standby' ? 'ok' : '',
+  );
+  setText('agent-state', (browser.status || 'idle').toUpperCase());
+
+  const wave = $('top-wave');
+  if (wave) {
+    wave.style.opacity = mic.active ? '1' : '0.35';
+    wave.style.setProperty('--mic-level', clamp(mic.level || 8));
+  }
+}
+
+function renderSystem(nextState) {
+  const system = nextState.system || {};
+  const cpu = clamp(system.cpu ?? 0);
+  const ram = clamp(system.memory ?? 0);
+  const gpu = clamp(system.gpu ?? 0);
+  const disk = clamp(system.disk ?? Math.max(18, ram - 8));
+
+  updateRing('cpu-mini', cpu);
+  updateRing('ram-mini', ram);
+  updateRing('gpu-mini', gpu);
+  updateRing('disk-mini', disk);
+  setText('cpu-val', `${Math.round(cpu)}%`);
+  setText('ram-val', `${Math.round(ram)}%`);
+  setText('gpu-val', `${Math.round(gpu)}%`);
+  setText('disk-val', `${Math.round(disk)}%`);
+  setText('hardware-label', system.cpu_name || 'LOCAL MACHINE');
+
+  const metrics = [
+    ['CPU', `${Math.round(cpu)}%`, system.cpu_name || 'Processor load'],
+    ['RAM', `${Math.round(ram)}%`, system.memory_info || 'Memory pressure'],
+    ['GPU', `${Math.round(gpu)}%`, `${system.gpu_temp || system.temp || 42} C estimated`],
+    ['NET', `${system.net_down || 0} Mbps`, `Up ${system.net_up || 0} Mbps`],
+    ['LATENCY', `${system.latency || 0} ms`, system.model || 'Assistant model'],
+    ['LINK', system.wifi_ssid || 'Local bridge', `Port ${nextState.connection?.port || 8765}`],
+  ];
+
+  const grid = $('system-grid');
+  if (grid) {
+    grid.innerHTML = metrics
+      .map(([label, value, detail]) => `
+        <div class="telemetry-item">
+          <span>${escapeHtml(label)}</span>
+          <strong>${escapeHtml(value)}</strong>
+          <span>${escapeHtml(detail)}</span>
+        </div>
+      `)
+      .join('');
+  }
+}
+
+function renderConversation(nextState) {
+  const conversation = Array.isArray(nextState.conversation) ? nextState.conversation : [];
+  const chatLog = $('chat-log');
+  setText('chat-count', `${conversation.length} records`);
+
+  if (!chatLog) return;
+  chatLog.innerHTML = conversation
+    .map((item) => `
+      <article class="chat-row ${item.role === 'user' ? 'user' : 'assistant'}">
+        <small>${escapeHtml(item.time || '')} / ${escapeHtml(item.title || item.role || 'ATLAS')}</small>
+        <p>${escapeHtml(item.text || '')}</p>
+      </article>
+    `)
+    .join('');
+}
+
+function renderMemory(nextState) {
+  const notes = nextState.memory_items || nextState.memoryNotes || [];
+  const container = $('memory-list');
+  if (!container) return;
+
+  const normalized = notes.slice(0, 3).map((item) => {
+    if (typeof item === 'string') {
+      return { text: item, time: 'recent' };
+    }
+    return { text: item.text || item.title || 'Memory item', time: item.time || 'recent' };
+  });
+
+  container.innerHTML = (normalized.length ? normalized : [{ text: 'Memory core awaiting relevant context.', time: 'standby' }])
+    .map((item) => `
+      <div class="memory-entry">
+        <strong>${escapeHtml(item.text)}</strong>
+        <small>${escapeHtml(item.time)}</small>
+      </div>
+    `)
+    .join('');
+}
+
+function renderVision(nextState) {
+  const vision = nextState.vision || {};
+  const status = (vision.status || nextState.camera?.status || 'standby').toUpperCase();
+  const frame = vision.frame;
+  const summary = vision.summary || nextState.camera?.label || 'Waiting for Moondream analysis.';
+  const feed = $('vision-feed');
+  const mini = $('mini-vision');
+
+  setText('vision-status', status);
+  setText('mini-live', status === 'STANDBY' ? 'STANDBY' : 'LIVE');
+  setText('vision-summary', summary);
+  setText('mini-vision-text', summary);
+
+  if (feed) {
+    feed.style.backgroundImage = frame ? `url("${frame}")` : '';
+    const message = $('feed-msg');
+    if (message) message.style.display = frame ? 'none' : 'block';
+  }
+
+  if (mini) {
+    mini.style.backgroundImage = frame ? `url("${frame}")` : '';
+  }
+}
+
+function renderBrowser(nextState) {
+  const browser = nextState.browser || {};
+  setText('browser-target', (browser.target || 'No active target').toUpperCase());
+  setText('browser-result', browser.result || 'Waiting for a browser task.');
+}
+
+function renderTask(nextState) {
+  const pending = nextState.pendingAction;
+  const card = nextState.current_task || {};
+  const browser = nextState.browser || {};
+  const busy = browser.status === 'executing' || Boolean(pending);
+  const progress = clamp(card.progress ?? (busy ? 62 : 0));
+
+  setText('task-name', pending?.title || card.name || (busy ? 'Executing task' : 'Idle'));
+  setText('task-subtext', pending?.preview || card.subtext || browser.result || 'No task executing.');
+  setText('task-percent', `${Math.round(progress)}%`);
+  updateRing('task-progress', progress);
+}
+
+function renderGreeting() {
+  const hour = new Date().getHours();
+  const label = hour < 12 ? 'GOOD MORNING' : hour < 18 ? 'GOOD AFTERNOON' : 'GOOD EVENING';
+  setText('greeting', `${label}, ADITYA`);
+}
+
+function renderState(nextState = {}) {
+  ui.latest = nextState;
+  renderConnection(nextState);
+  renderTopStatus(nextState);
+  renderSystem(nextState);
+  renderConversation(nextState);
+  renderMemory(nextState);
+  renderVision(nextState);
+  renderBrowser(nextState);
+  renderTask(nextState);
+  renderGreeting();
+  formatClock();
+}
+
+async function submitCommand(commandText) {
+  const input = $('chat-input');
+  const command = commandText || input?.value || '';
+  if (!command.trim()) return;
+
+  if (input) input.value = '';
+  setMode(command.toLowerCase().includes('screen') ? 'vision' : ui.mode);
+  const nextState = await window.atlasHud.submitCommand(command.trim());
+  renderState(nextState);
+}
+
+async function hydrate() {
+  try {
+    renderState(await window.atlasHud.getState());
+  } catch (error) {
+    renderState({});
+  }
+}
+
+function drawVoice() {
+  const canvas = $('voice-canvas');
+  const context = canvas?.getContext('2d');
+  if (!canvas || !context) return;
+
+  const width = canvas.width;
+  const height = canvas.height;
+  const level = clamp(ui.latest?.microphone?.level || 10) / 100;
+  ui.voicePhase += 0.045 + level * 0.06;
+
+  context.clearRect(0, 0, width, height);
+  context.lineWidth = 2;
+  context.strokeStyle = level > 0.65 ? '#e0f2fe' : '#00f0ff';
+  context.shadowBlur = 12;
+  context.shadowColor = 'rgba(0, 240, 255, 0.7)';
+  context.beginPath();
+
+  for (let x = 0; x <= width; x += 6) {
+    const t = x / width;
+    const envelope = Math.sin(Math.PI * t);
+    const y =
+      height / 2 +
+      Math.sin(t * Math.PI * 6 + ui.voicePhase) * envelope * (8 + level * 22) +
+      Math.sin(t * Math.PI * 13 - ui.voicePhase * 1.4) * envelope * (2 + level * 8);
+    if (x === 0) context.moveTo(x, y);
+    else context.lineTo(x, y);
+  }
+
+  context.stroke();
+  requestAnimationFrame(drawVoice);
+}
+
+function bindEvents() {
+  document.querySelectorAll('[data-mode-button]').forEach((button) => {
+    button.addEventListener('click', () => setMode(button.dataset.modeButton));
+  });
+
+  document.querySelectorAll('[data-command]').forEach((button) => {
+    button.addEventListener('click', () => submitCommand(button.dataset.command));
+  });
+
+  $('send-button')?.addEventListener('click', () => submitCommand());
+  $('chat-input')?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') submitCommand();
+  });
+
+  $('dormant-orb')?.addEventListener('click', () => setDormant(false));
+  $('settings-button')?.addEventListener('click', () => setMode('config'));
+  $('click-lock')?.addEventListener('click', () => setClickThrough(!ui.clickThrough));
+  $('minimize-button')?.addEventListener('click', async () => {
+    if (window.atlasHud?.minimize) {
+      await window.atlasHud.minimize();
+    }
+  });
+  $('abort-button')?.addEventListener('click', () => submitCommand('stop all tasks'));
+  $('mic-toggle')?.addEventListener('click', () => {
+    const input = $('chat-input');
+    input?.focus();
+  });
+
+  $('opacity-slider')?.addEventListener('input', (event) => {
+    document.documentElement.style.setProperty('--global-opacity', String(Number(event.target.value) / 100));
+  });
+
+  $('dim-toggle')?.addEventListener('change', (event) => {
+    $('app')?.classList.toggle('is-dimmed', event.target.checked);
+  });
+
+  window.atlasHud?.onState((nextState) => {
+    renderState(nextState);
+  });
+
+  window.atlasHud?.onSummon(async () => {
+    await setDormant(false);
+    $('chat-input')?.focus();
+    const glow = document.querySelector('.edge-glow');
+    glow?.classList.remove('is-flashing');
+    requestAnimationFrame(() => glow?.classList.add('is-flashing'));
+  });
+
+  window.addEventListener('keydown', async (event) => {
+    if (event.key === 'Escape') {
+      await setDormant(true);
+    }
+  });
+}
+
+window.addEventListener('DOMContentLoaded', async () => {
+  bindEvents();
+  setMode('home');
+  await setClickThrough(false);
+  await hydrate();
+  drawVoice();
+  formatClock();
+  setInterval(formatClock, 1000);
+});

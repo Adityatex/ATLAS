@@ -1,0 +1,431 @@
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from collections import namedtuple
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+from core.logger import logger
+from core.tools.desktop_apps import parse_desktop_app_intent, DesktopAppIntent
+
+
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG_PATH = ROOT / "config" / "settings.yaml"
+LOG_DIR = ROOT / "data" / "logs"
+
+
+DesktopResult = namedtuple("DesktopResult", [
+    "ok", "action", "app", "data", "target",
+    "requires_input", "requires_confirmation",
+    "input_prompt", "confirmation_prompt",
+    "user_message", "speech_text",
+])
+
+
+def _make_result(ok=True, action="", app="", data=None, target="",
+                  requires_input=False, requires_confirmation=False,
+                  input_prompt="", confirmation_prompt="",
+                  user_message="", speech_text=""):
+    return DesktopResult(
+        ok=ok, action=action, app=app, data=data or {},
+        target=target, requires_input=requires_input,
+        requires_confirmation=requires_confirmation,
+        input_prompt=input_prompt,
+        confirmation_prompt=confirmation_prompt,
+        user_message=user_message,
+        speech_text=speech_text or user_message,
+    )
+
+
+class DesktopBridge:
+    def __init__(self):
+        self._ahk_process = None
+
+    def launch_app(self, app_name):
+        app_map = {
+            "calculator": "calc.exe",
+            "notepad": "notepad.exe",
+            "terminal": "cmd.exe",
+            "discord": "discord",
+            "spotify": "spotify",
+            "whatsapp": "whatsapp",
+            "brave": "brave",
+            "vscode": "code",
+            "chrome": "chrome",
+            "settings": "ms-settings:",
+            "bluetooth": "ms-settings:bluetooth",
+        }
+        executable = app_map.get(app_name, app_name)
+        try:
+            if executable.endswith(":"):
+                subprocess.Popen(["start", executable], shell=True)
+            else:
+                subprocess.Popen(executable, shell=True)
+            logger.info(f"Launched app: {app_name}")
+            return True
+        except Exception as e:
+            logger.error(f"Launch failed: {app_name} - {e}")
+            return False
+
+    def send_hotkey(self, key):
+        import pyautogui
+        key_map = {
+            "copy": ("ctrl", "c"),
+            "paste": ("ctrl", "v"),
+            "save": ("ctrl", "s"),
+            "enter": "enter",
+            "volume_up": "volumeup",
+            "volume_down": "volumedown",
+            "mute": "volumemute",
+            "unmute": "volumemute",
+            "next_track": "nexttrack",
+            "prev_track": "prevtrack",
+            "play_pause": "playpause",
+        }
+        mapped = key_map.get(key, key)
+        if isinstance(mapped, tuple):
+            pyautogui.hotkey(*mapped)
+        else:
+            pyautogui.press(mapped)
+        logger.info(f"Sent hotkey: {key}")
+        return True
+
+    def set_volume(self, level):
+        try:
+            from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+            from ctypes import cast, POINTER
+            from comtypes import CLSCTX_ALL
+            devices = AudioUtilities.GetSpeakers()
+            interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+            volume = cast(interface, POINTER(IAudioEndpointVolume))
+            scalar = max(0.0, min(1.0, level / 100.0))
+            volume.SetMasterVolumeLevelScalar(scalar, None)
+            logger.info(f"Volume set to {level}%")
+            return True
+        except ImportError:
+            logger.warning("pycaw not available for volume control")
+            return False
+        except Exception as e:
+            logger.error(f"Volume control error: {e}")
+            return False
+
+    def execute_ahk_script(self, script):
+        if self._ahk_process and self._ahk_process.poll() is None:
+            self._ahk_process.terminate()
+            self._ahk_process.wait(timeout=3)
+        try:
+            ahk_path = self._find_ahk()
+            if not ahk_path:
+                return False
+            script_file = ROOT / "data" / "tmp" / "ahk" / f"atlas_{int(time.time())}.ahk"
+            script_file.parent.mkdir(parents=True, exist_ok=True)
+            script_file.write_text(script, encoding="utf-8")
+            self._ahk_process = subprocess.Popen([str(ahk_path), str(script_file)])
+            logger.info(f"Executed AHK script: {script_file.name}")
+            return True
+        except Exception as e:
+            logger.error(f"AHK execution error: {e}")
+            return False
+
+    def _find_ahk(self):
+        candidates = [
+            ROOT / "bin" / "AutoHotkey64.exe",
+            ROOT / "bin" / "AutoHotkey32.exe",
+            ROOT / "bin" / "autohotkey64.exe",
+            Path("C:/Program Files/AutoHotkey/AutoHotkey64.exe"),
+            Path("C:/Program Files/AutoHotkey/AutoHotkey32.exe"),
+            Path("C:/Program Files/AutoHotkey/v2/AutoHotkey64.exe"),
+        ]
+        for c in candidates:
+            if c.exists():
+                return c
+        ahk = os.environ.get("AUTOHOTKEY_PATH", "")
+        if ahk and Path(ahk).exists():
+            return Path(ahk)
+        return None
+
+
+class DesktopToolWrapper:
+    def __init__(self, config_path=None):
+        if config_path is None:
+            config_path = DEFAULT_CONFIG_PATH
+        if isinstance(config_path, (str, Path)):
+            with open(config_path, "r") as f:
+                self.config = yaml.safe_load(f)
+        else:
+            self.config = config_path
+
+        self.bridge = DesktopBridge()
+        desktop_cfg = self.config.get("desktop", {})
+
+        self._safe_roots = [Path(r).resolve() for r in desktop_cfg.get("safe_file_roots", [])]
+        self._app_allowlist = desktop_cfg.get("app_allowlist", [])
+        self._hotkey_allowlist = desktop_cfg.get("hotkey_allowlist", [])
+        self._workflow_allowlist = desktop_cfg.get("workflow_allowlist", [])
+        self._workflow_requires_confirmation = desktop_cfg.get("workflow_requires_confirmation", True)
+
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        self._log_path = LOG_DIR / "desktop_actions.jsonl"
+
+        logger.info(f"DesktopToolWrapper initialized: {len(self._app_allowlist)} apps allowlisted")
+
+    def run_command(self, text, confirmed=False, stop_event=None, data_override=None):
+        intent = parse_desktop_app_intent(text)
+        if intent is None and data_override:
+            intent = self._intent_from_tool_data(text, data_override)
+        if intent is None:
+            return _make_result(
+                ok=False, user_message="I couldn't understand that desktop command.",
+            )
+
+        if data_override:
+            intent.data.update(data_override)
+
+        app = intent.app
+        action = intent.action
+        data = intent.data
+
+        if app == "spotify":
+            return self._route_spotify(text, data, confirmed)
+
+        if app == "whatsapp":
+            return self._route_whatsapp(text, data, confirmed)
+
+        if app == "filesystem":
+            return self._route_filesystem(action, data, confirmed)
+
+        if app in ("system",) and action in ("volume_mute", "volume_unmute", "volume_set", "volume_up", "volume_down"):
+            return self._route_volume(action, data)
+
+        if app == "system" and action == "hotkey":
+            return self._route_hotkey(data, confirmed)
+
+        if app == "system" and action == "workflow":
+            return self._route_workflow(data, confirmed)
+
+        if app == "app" and action == "launch":
+            return self._route_app_launch(data)
+
+        return _make_result(
+            ok=False, user_message="Unsupported desktop command.",
+        )
+
+    def _intent_from_tool_data(self, text, data):
+        app = data.get("app", "")
+        action = data.get("action", "")
+
+        if app and action:
+            return DesktopAppIntent(app, action, dict(data), text)
+
+        if app and app in self._app_allowlist:
+            return DesktopAppIntent("app", "launch", dict(data), text)
+
+        if action in ("create_folder", "delete", "open_folder"):
+            payload = dict(data)
+            if "path" not in payload and "name" in payload:
+                payload["path"] = payload["name"]
+            return DesktopAppIntent("filesystem", action, payload, text)
+
+        if data.get("workflow"):
+            return DesktopAppIntent("system", "workflow", dict(data), text)
+
+        if data.get("key"):
+            return DesktopAppIntent("system", "hotkey", dict(data), text)
+
+        if "level" in data:
+            return DesktopAppIntent("system", "volume_set", dict(data), text)
+
+        if data.get("query"):
+            return DesktopAppIntent("spotify", "play", dict(data), text)
+
+        if data.get("recipient") is not None:
+            payload = dict(data)
+            payload.setdefault("action", "send")
+            return DesktopAppIntent("whatsapp", "send", payload, text)
+
+        return None
+
+    def run_app_task(self, intent, stop_event=None):
+        if isinstance(intent, dict):
+            intent = DesktopAppIntent(
+                app=intent.get("app", ""),
+                action=intent.get("action", ""),
+                data=intent.get("data", {}),
+            )
+        return self.run_command(intent.original_text or str(intent.data), stop_event=stop_event)
+
+    def format_speech_output(self, result):
+        if isinstance(result, DesktopResult):
+            return result.speech_text or result.user_message
+        if isinstance(result, dict):
+            return result.get("message", result.get("user_message", ""))
+        return str(result)
+
+    def start_background_services(self):
+        logger.info("Desktop background services started")
+
+    def stop_background_services(self):
+        logger.info("Desktop background services stopped")
+
+    def _log_action(self, app, action, data, success):
+        entry = {
+            "timestamp": datetime.now().isoformat(),
+            "app": app,
+            "action": action,
+            "data": data,
+            "success": success,
+        }
+        try:
+            with open(self._log_path, "a") as f:
+                f.write(json.dumps(entry) + "\n")
+        except Exception:
+            pass
+
+    def _route_spotify(self, text, data, confirmed):
+        from .spotify_agent import SpotifyAgent
+
+        client_id = self.config.get("spotify", {}).get("client_id", "")
+        client_secret = self.config.get("spotify", {}).get("client_secret", "")
+        refresh_token = self.config.get("spotify", {}).get("refresh_token", "")
+
+        agent = SpotifyAgent(
+            client_id=client_id or os.getenv("SPOTIFY_CLIENT_ID"),
+            client_secret=client_secret or os.getenv("SPOTIFY_CLIENT_SECRET"),
+            refresh_token=refresh_token or os.getenv("SPOTIFY_REFRESH_TOKEN"),
+        )
+
+        if agent.available:
+            result = agent.run_command(text, confirmed=confirmed, data_override=data)
+            self._log_action("spotify", result.get("action", "unknown"), data, result.get("success", False))
+            if not result.get("success"):
+                return _make_result(ok=False, user_message=result.get("message", "Spotify command failed."))
+            return _make_result(
+                ok=True, action=result.get("action", ""), app="spotify",
+                user_message=result.get("message", "Done."),
+            )
+
+        self.bridge.launch_app("spotify")
+        return _make_result(
+            ok=True, action="launch", app="spotify",
+            user_message="Opening Spotify. Web API not configured for full control.",
+        )
+
+    def _route_whatsapp(self, text, data, confirmed):
+        from .whatsapp_agent import WhatsAppAgent
+        agent = WhatsAppAgent()
+        result = agent.run_command(text, confirmed=confirmed, data_override=data)
+        self._log_action("whatsapp", result.action, data, result.ok)
+        return _make_result(
+            ok=result.ok,
+            action=result.action,
+            app="whatsapp",
+            data=result.data,
+            target=result.data.get("recipient", ""),
+            requires_input=result.requires_input,
+            requires_confirmation=result.requires_confirmation,
+            input_prompt=result.input_prompt,
+            confirmation_prompt=result.confirmation_prompt,
+            user_message=result.user_message,
+        )
+
+    def _route_filesystem(self, action, data, confirmed):
+        from .filesystem_agent import FilesystemAgent
+        agent = FilesystemAgent(safe_roots=[str(r) for r in self._safe_roots])
+
+        if action in ("delete",):
+            if not confirmed:
+                return _make_result(
+                    ok=True, action=action, app="filesystem",
+                    data=data, requires_confirmation=True,
+                    confirmation_prompt=f"Delete {data.get('path', data.get('name', ''))}?",
+                    user_message=f"Are you sure you want to delete {data.get('path', data.get('name', ''))}?",
+                )
+
+        path = data.get("path", data.get("name", ""))
+        if action == "create_folder":
+            result = agent.create_folder(path)
+        elif action == "delete":
+            result = agent.delete(path)
+        elif action == "open_folder":
+            result = agent.list_directory(path)
+        else:
+            return _make_result(ok=False, user_message="Unknown file operation.")
+
+        self._log_action("filesystem", action, data, result.ok)
+        return _make_result(
+            ok=result.ok,
+            action=action,
+            app="filesystem",
+            user_message=result.message or result.error,
+        )
+
+    def _route_volume(self, action, data):
+        if action == "volume_mute":
+            self.bridge.send_hotkey("mute")
+            return _make_result(ok=True, action="volume_mute", app="system", user_message="Muted.")
+        if action == "volume_unmute":
+            self.bridge.send_hotkey("unmute")
+            return _make_result(ok=True, action="volume_unmute", app="system", user_message="Unmuted.")
+        if action == "volume_set":
+            level = data.get("level", 50)
+            self.bridge.set_volume(level)
+            return _make_result(ok=True, action="volume_set", app="system", data={"level": level}, user_message=f"Volume set to {level} percent.")
+        if action == "volume_up":
+            self.bridge.send_hotkey("volume_up")
+            return _make_result(ok=True, action="volume_up", app="system", user_message="Volume up.")
+        if action == "volume_down":
+            self.bridge.send_hotkey("volume_down")
+            return _make_result(ok=True, action="volume_down", app="system", user_message="Volume down.")
+
+    def _route_hotkey(self, data, confirmed):
+        key = data.get("key", "")
+        if key not in self._hotkey_allowlist:
+            return _make_result(ok=False, user_message=f"'{key}' is not in the allowed hotkeys list.")
+
+        if key in ("paste", "enter") and not confirmed:
+            return _make_result(
+                ok=True, action="hotkey", app="system",
+                data=data, requires_confirmation=True,
+                confirmation_prompt=f"Press {key}?",
+                user_message=f"Press {key}?",
+            )
+
+        self.bridge.send_hotkey(key)
+        self._log_action("system", f"hotkey:{key}", data, True)
+        return _make_result(ok=True, action="hotkey", app="system", user_message=f"Pressed {key}.")
+
+    def _route_workflow(self, data, confirmed):
+        workflow = data.get("workflow", "")
+
+        if not confirmed and self._workflow_requires_confirmation:
+            return _make_result(
+                ok=True, action="workflow", app="system",
+                data=data, requires_confirmation=True,
+                confirmation_prompt=f"Run workflow '{workflow}'?",
+                user_message=f"Run the {workflow} workflow?",
+            )
+
+        if workflow == "quick note":
+            self.bridge.launch_app("notepad")
+            return _make_result(ok=True, action="workflow", app="system", user_message="Opened Notepad for a quick note.")
+        if workflow == "open browser":
+            self.bridge.launch_app("chrome")
+            return _make_result(ok=True, action="workflow", app="system", user_message="Opening browser.")
+
+        return _make_result(ok=False, user_message=f"Workflow '{workflow}' not found.")
+
+    def _route_app_launch(self, data):
+        app_name = data.get("app", "")
+        if app_name not in self._app_allowlist:
+            return _make_result(ok=False, user_message=f"'{app_name}' is not in the allowed apps list.")
+
+        success = self.bridge.launch_app(app_name)
+        self._log_action("app", f"launch:{app_name}", data, success)
+        if success:
+            return _make_result(ok=True, action="launch", app="app", target=app_name, user_message=f"Opening {app_name}.")
+        return _make_result(ok=False, user_message=f"Could not open {app_name}.")

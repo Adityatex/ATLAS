@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ATLAS Holographic HUD</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./renderer.js"></script>
+</head>
+<body>
+  <div id="app" class="atlas-shell is-active" data-mode="home">
+    <div class="edge-glow"></div>
+
+    <div class="dormant-orb" id="dormant-orb" title="Summon ATLAS"></div>
+
+    <header class="top-bar glass-panel">
+      <div class="wave-strip" id="top-wave" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span><span></span>
+        <span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <div class="time-cluster">
+        <strong id="current-time">10:42 PM</strong>
+        <span id="current-date">TUE, MAY 5, 2026</span>
+      </div>
+      <div class="status-cluster">
+        <button class="status-pill" id="model-pill" title="LLM mode">LLM LOCAL</button>
+        <button class="status-pill" id="mic-pill" title="Microphone status">MIC OFF</button>
+        <button class="status-pill" id="vision-pill" title="Vision status">VISION OFF</button>
+        <button class="icon-button" id="minimize-button" title="Minimize to taskbar">MIN</button>
+        <button class="icon-button" id="click-lock" title="Toggle click-through">LOCK</button>
+        <button class="icon-button" id="settings-button" title="Settings">CFG</button>
+      </div>
+    </header>
+
+    <nav class="left-dock glass-panel" aria-label="ATLAS modes">
+      <button class="dock-button active" data-mode-button="home" title="Home">H</button>
+      <button class="dock-button" data-mode-button="chat" title="Chat">C</button>
+      <button class="dock-button" data-mode-button="vision" title="Vision">V</button>
+      <button class="dock-button" data-mode-button="agent" title="Agent">A</button>
+      <button class="dock-button" data-mode-button="auto" title="Automation">X</button>
+      <button class="dock-button" data-mode-button="system" title="System">S</button>
+      <button class="dock-button" data-mode-button="config" title="Config">G</button>
+    </nav>
+
+    <main class="workspace">
+      <section class="central-stage" id="central-stage">
+        <div class="home-view mode-view active" data-view="home">
+          <div class="reactor-wrap" id="reactor-wrap">
+            <div class="reactor-ring ring-a"></div>
+            <div class="reactor-ring ring-b"></div>
+            <div class="reactor-ring ring-c"></div>
+            <div class="reactor-core">
+              <span>ATLAS</span>
+              <small id="reactor-status">ONLINE</small>
+            </div>
+          </div>
+          <div class="reactor-caption">
+            <strong id="greeting">GOOD EVENING, ADITYA</strong>
+            <span id="connection-label">HUD connected to local assistant</span>
+          </div>
+        </div>
+
+        <div class="chat-view mode-view glass-panel" data-view="chat">
+          <div class="section-heading">
+            <span>Conversation</span>
+            <small id="chat-count">0 records</small>
+          </div>
+          <div class="chat-log" id="chat-log"></div>
+        </div>
+
+        <div class="vision-view mode-view glass-panel" data-view="vision">
+          <div class="section-heading">
+            <span>Vision Matrix</span>
+            <small id="vision-status">STANDBY</small>
+          </div>
+          <div class="vision-frame" id="vision-feed">
+            <div class="reticle"></div>
+            <span id="feed-msg">NO SIGNAL</span>
+          </div>
+          <p id="vision-summary">Waiting for Moondream analysis.</p>
+        </div>
+
+        <div class="agent-view mode-view glass-panel" data-view="agent">
+          <div class="section-heading">
+            <span>Browser Agent</span>
+            <small id="agent-state">IDLE</small>
+          </div>
+          <div class="agent-preview">
+            <div class="browser-bars"></div>
+            <div class="browser-grid"></div>
+            <span id="browser-target">NO ACTIVE TARGET</span>
+          </div>
+          <p id="browser-result">Waiting for a browser task.</p>
+        </div>
+
+        <div class="system-view mode-view glass-panel" data-view="system">
+          <div class="section-heading">
+            <span>Telemetry</span>
+            <small id="hardware-label">LOCAL MACHINE</small>
+          </div>
+          <div class="telemetry-grid" id="system-grid"></div>
+        </div>
+
+        <div class="auto-view mode-view glass-panel" data-view="auto">
+          <div class="section-heading">
+            <span>Automation</span>
+            <small>QUICK RUNNERS</small>
+          </div>
+          <div class="automation-grid">
+            <button data-command="open browser">Open Browser</button>
+            <button data-command="take a screenshot">Screenshot</button>
+            <button data-command="open whatsapp">WhatsApp</button>
+            <button data-command="stop all tasks">Stop Tasks</button>
+          </div>
+        </div>
+
+        <div class="config-view mode-view glass-panel" data-view="config">
+          <div class="section-heading">
+            <span>Overlay Config</span>
+            <small>LOCAL</small>
+          </div>
+          <label class="slider-row">
+            <span>Opacity</span>
+            <input type="range" id="opacity-slider" min="40" max="90" value="72">
+          </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="dim-toggle">
+            <span>Smart dim overlay</span>
+          </label>
+        </div>
+      </section>
+
+      <aside class="right-stack">
+        <section class="context-card glass-panel task-card">
+          <div class="card-title">
+            <span>Active Task</span>
+            <button id="abort-button" title="Abort current task">STOP</button>
+          </div>
+          <div class="task-body">
+            <div>
+              <strong id="task-name">Idle</strong>
+              <p id="task-subtext">No task executing.</p>
+            </div>
+            <div class="progress-ring" id="task-progress" style="--value: 0">
+              <span id="task-percent">0%</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="context-card glass-panel">
+          <div class="card-title">
+            <span>Memory Core</span>
+            <button title="View memory">VIEW</button>
+          </div>
+          <div class="memory-list" id="memory-list"></div>
+        </section>
+
+        <section class="context-card glass-panel">
+          <div class="card-title">
+            <span>Vision Feed</span>
+            <small id="mini-live">STANDBY</small>
+          </div>
+          <div class="mini-vision" id="mini-vision">
+            <span>LAST FRAME</span>
+          </div>
+          <p id="mini-vision-text">No recent capture.</p>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="bottom-bar glass-panel">
+      <section class="vitals-strip">
+        <div class="mini-ring" id="cpu-mini" style="--value: 0"><span id="cpu-val">0%</span><small>CPU</small></div>
+        <div class="mini-ring" id="ram-mini" style="--value: 0"><span id="ram-val">0%</span><small>RAM</small></div>
+        <div class="mini-ring" id="gpu-mini" style="--value: 0"><span id="gpu-val">0%</span><small>GPU</small></div>
+        <div class="mini-ring" id="disk-mini" style="--value: 0"><span id="disk-val">0%</span><small>DSK</small></div>
+      </section>
+
+      <section class="command-core" id="command-core">
+        <canvas id="voice-canvas" width="520" height="48"></canvas>
+        <input id="chat-input" type="text" placeholder="COMMAND ATLAS..." autocomplete="off">
+        <button id="send-button" title="Execute command">SEND</button>
+      </section>
+
+      <section class="quick-actions">
+        <button id="mic-toggle" title="Toggle mic">MIC</button>
+        <button data-command="what is on my screen" title="Analyze screen">SCAN</button>
+        <button class="danger" data-command="stop all tasks" title="Kill all tasks">KILL</button>
+      </section>
+    </footer>
+  </div>
+</body>
+</html>

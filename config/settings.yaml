@@ -1,0 +1,103 @@
+audio:
+  input_device: "NVIDIA Broadcast"
+
+stt:
+  whisper:
+    model_path: "models/whisper/ggml-base.en.bin"
+    exe_path: "bin/whisper.cpp/Release/whisper-cli.exe"
+
+tts:
+  volume: 0.8
+  rate: 1.0
+  piper:
+    model_path: "models/piper/en_US-ryan-medium.onnx"
+    exe_path: "bin/piper/piper.exe"
+  kokoro:
+    model_path: "models/kokoro/kokoro-v0_19.onnx"
+    voices_path: "models/kokoro/voices.bin"
+    default_voice: "bm_lewis"
+    voice_map:
+      butler: "bm_lewis"
+      friend: "am_liam"
+  espeak_exe: "bin/piper/espeak-ng.exe"
+  espeak_data: "bin/piper/espeak-ng-data"
+
+wake_word:
+  chime_path: "data/audio/chime.wav"
+  detection_threshold: 0.2
+  log_scores: false
+  candidate_log_threshold: 0.08
+  candidate_log_cooldown: 1.0
+  vad_speech_threshold: 0.012
+  vad_silence_duration: 1.4
+  vad_pre_speech_timeout: 5.0
+  vad_max_record_time: 20.0
+  model_path: "models/Hey_Atlas_20260204_070916.onnx"
+
+system:
+  hotkey: "ctrl+shift+space"
+
+desktop:
+  ahk_path: "bin/AutoHotkey64.exe"
+  safe_file_roots:
+    - "E:\\Clg Classwork"
+    - "C:\\Users\\ACER\\Desktop"
+  app_allowlist:
+    - calculator
+    - notepad
+    - terminal
+    - discord
+    - spotify
+    - whatsapp
+    - valorant
+    - brave
+    - vscode
+    - chrome
+    - settings
+  hotkey_allowlist:
+    - copy
+    - paste
+    - save
+    - volume_up
+    - volume_down
+    - mute
+    - unmute
+    - next_track
+    - prev_track
+    - play_pause
+    - enter
+  workflow_allowlist:
+    - quick note
+    - open browser
+  workflow_requires_confirmation: true
+
+groq:
+  api_key: ""
+  model: "llama-3.1-8b-instant"
+  max_history_turns: 10
+
+ollama:
+  host: "http://127.0.0.1:11434"
+  brain_model: "qwen2.5:3b"
+  tool_model: "qwen2.5:3b"
+  classifier_model: "qwen2.5:0.5b"
+  embedding_model: "nomic-embed-text"
+
+
+hud:
+  port: 8765
+  host: "127.0.0.1"
+
+spotify:
+  client_id: ""
+  client_secret: ""
+  refresh_token: ""
+
+browser:
+  headless: false
+  chrome_profile_path: ""
+  data_dir: "data/browser_profiles"
+
+persona:
+  default: "butler"
+  db_path: "data/preferences.db"

@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+
+# Local development notes and assistant state
+Ideas/
+.antigravitycli/
+
+# Downloaded/runtime binaries and models
+bin/
+Dowloads/
+models/
+
+# Python environments and caches
+.venv/
+.venv-*/
+__pycache__/
+*.py[cod]
+*.pyc.*
+
+# Local runtime/test artifacts
+core/data/profiles/
+data/audio/
+data/browser_profiles/
+data/chroma_memory/
+data/logs/
+data/tmp/
+data/preferences.db
+test_chroma/
+debug_capture.jpg
+test_*.jpg
+
+# Logs and environment files
+*.log
+.env
+.env.*
+!.env.example
+client_secret*.json
