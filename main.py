@@ -7,6 +7,19 @@ import time
 import urllib.parse
 import yaml
 import numpy as np
+
+def _load_env():
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if os.path.exists(env_path):
+        with open(env_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, val = line.split("=", 1)
+                    os.environ.setdefault(key.strip(), val.strip())
+
+_load_env()
+
 import sounddevice as sd
 from core.logger import logger
 from core.brain import Brain
@@ -239,14 +252,21 @@ class AtlasCore:
         self._handle_input_text(text, source="hud")
 
     def handle_hud_confirm(self):
+        self._cancel_confirm_timer()
         if self.active_context:
             self._handle_input_text("yes")
         
     def handle_hud_deny(self):
+        self._cancel_confirm_timer()
         self.active_context = None
         self.pending_input_task = None
         self.hud.clear_pending_action()
         self.speaker.speak("Cancelled.")
+
+    def _cancel_confirm_timer(self):
+        if hasattr(self, '_confirm_timer') and self._confirm_timer:
+            self._confirm_timer.cancel()
+            self._confirm_timer = None
 
     def _start_task(self, func, *args, **kwargs):
         self._abort_current_task()
@@ -255,15 +275,32 @@ class AtlasCore:
         self.task_thread.start()
 
     def _abort_current_task(self):
+        self._cancel_confirm_timer()
         self.task_stop_event.set()
         sd.stop()
         self.hud.clear_pending_action()
         
     def _process_pipeline(self, text, stop_event=None, source="speech"):
+        self._filler_played = False
         task_flow_finalized = False
         try:
             self.hud.add_conversation("system", "Pipeline", f"Input: {text}")
             logger.info(f"Pipeline started: source={source}, text={text}")
+            
+            if source == "speech":
+                # Only play early filler for explicit informational queries to hide classification delays.
+                # Do not trigger for conversational statements or simple questions.
+                text_lower = text.lower()
+                is_explicit_query = text_lower.startswith((
+                    "what is", "what's", "who is", "who's", "where is", "where's", 
+                    "how do i", "explain", "define", "calculate", "convert", "tell me about",
+                    "can you tell me the difference", "what are the"
+                ))
+                
+                if is_explicit_query:
+                    self._play_filler("thought")
+                    self._filler_played = True
+
             classification = self.router.classify(text)
             intent = classification["intent"]
             logger.info(f"Gatekeeper route: {intent} (raw={classification})")
@@ -278,16 +315,30 @@ class AtlasCore:
                 return
 
             if intent == Intent.VISION_SCREEN.value:
+                if not getattr(self, '_filler_played', False):
+                    self._play_filler("action")
+                    self._filler_played = True
                 TaskDispatcher.process_vision_screen_task(self, text, stop_event)
                 task_flow_finalized = True
                 return
 
             if intent == Intent.VISION_CAMERA.value:
+                if not getattr(self, '_filler_played', False):
+                    self._play_filler("action")
+                    self._filler_played = True
                 TaskDispatcher.process_vision_camera_task(self, text, stop_event)
                 task_flow_finalized = True
                 return
 
             memory_context = self.memory.get_context(text, limit=3)
+
+
+                
+            # Dynamic injection to prevent duplicate acknowledgments for Butler
+            if getattr(self, '_filler_played', False) and self.persona.current == "butler":
+                inj = "[SYSTEM: You already acknowledged the user. DO NOT start your response with phrases like 'Certainly, Sir', 'Yes, Sir', or 'Of course, Sir'. Go straight to the answer.]"
+                memory_context = f"{memory_context}\n{inj}" if memory_context else inj
+
             response = self.brain.generate_response(text, route=intent, memory_context=memory_context)
             
             rem_patterns = [
@@ -346,13 +397,26 @@ class AtlasCore:
         if intent == Intent.GENERAL_CHAT.value:
             return False
 
-        if intent == Intent.PERSONA_SWITCH.value:
-            persona_key = data.get("persona", "butler")
-            ack = self.persona.switch(persona_key)
-            if not (stop_event and stop_event.is_set()):
-                self.speaker.speak(ack)
-            TaskDispatcher.finalize_task_flow(self, stop_event)
+        if intent == Intent.FAST_QUERY.value:
+            if not getattr(self, '_filler_played', False):
+                self._play_filler("query")
+                self._filler_played = True
+            TaskDispatcher.process_fast_query(self, data.get("query") or text, stop_event=stop_event)
             return True
+
+        action_intents = {
+            Intent.DESKTOP_VOLUME.value, Intent.SPOTIFY_PLAY.value, Intent.SPOTIFY_CONTROL.value, Intent.SPOTIFY_LIKE.value,
+            Intent.WHATSAPP_SEND.value, Intent.DESKTOP_LAUNCH.value, Intent.DESKTOP_HOTKEY.value,
+            Intent.DESKTOP_FILE.value, Intent.DESKTOP_WORKFLOW.value, Intent.DESKTOP_CONTROL.value,
+            Intent.DESKTOP_WINDOW.value, Intent.DESKTOP_SYSTEM.value,
+            Intent.YOUTUBE_PLAY.value, Intent.YOUTUBE_SEARCH.value, Intent.GMAIL_CHECK.value,
+            Intent.GMAIL_SEND.value, Intent.BROWSER_SEARCH.value, Intent.BROWSER_OPEN_URL.value,
+            Intent.BROWSER_EXTRACT.value, Intent.VISION_SCREEN.value, Intent.VISION_CAMERA.value
+        }
+        if intent in action_intents:
+            if not getattr(self, '_filler_played', False):
+                self._play_filler("action")
+                self._filler_played = True
 
         if intent == Intent.DESKTOP_VOLUME.value:
             payload = {"app": "system", **data}
@@ -361,10 +425,14 @@ class AtlasCore:
             TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=payload)
             return True
 
-        if intent in (Intent.SPOTIFY_PLAY.value, Intent.SPOTIFY_CONTROL.value):
+        if intent in (Intent.SPOTIFY_PLAY.value, Intent.SPOTIFY_CONTROL.value, Intent.SPOTIFY_LIKE.value):
             payload = {"app": "spotify", **data}
             if intent == Intent.SPOTIFY_PLAY.value:
                 payload.setdefault("action", "play")
+            elif intent == Intent.SPOTIFY_LIKE.value:
+                # If tool was spotify_unlike etc, action might be missing if fast-rule data override isn't perfectly mapped
+                # but Gatekeeper/LLM data usually provides it. We can default to like if missing.
+                payload.setdefault("action", "like")
             TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=payload)
             return True
 
@@ -374,6 +442,10 @@ class AtlasCore:
             return True
 
         if intent in (Intent.DESKTOP_LAUNCH.value, Intent.DESKTOP_HOTKEY.value, Intent.DESKTOP_FILE.value, Intent.DESKTOP_WORKFLOW.value, Intent.DESKTOP_CONTROL.value):
+            TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=data)
+            return True
+
+        if intent in (Intent.DESKTOP_WINDOW.value, Intent.DESKTOP_SYSTEM.value):
             TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=data)
             return True
 
@@ -397,9 +469,6 @@ class AtlasCore:
             TaskDispatcher.process_browser_task(self, data.get("query") or data.get("url") or text, stop_event=stop_event)
             return True
 
-        if intent == Intent.FAST_QUERY.value:
-            TaskDispatcher.process_fast_query(self, data.get("query") or text, stop_event=stop_event)
-            return True
 
         if intent == Intent.VISION_SCREEN.value:
             TaskDispatcher.process_vision_screen_task(self, data.get("question") or text, stop_event=stop_event)
@@ -410,6 +479,40 @@ class AtlasCore:
             return True
 
         return False
+
+    def _is_question(self, text):
+        text = text.strip().lower()
+        if text.endswith('?'):
+            return True
+        question_words = ["what", "when", "where", "who", "whom", "which", "whose", "why", "how", "can", "could", "would", "should", "is", "are", "do", "does", "did", "will", "tell", "explain"]
+        first_word = text.split()[0] if text else ""
+        if first_word in question_words:
+            return True
+        return False
+
+    def _play_filler(self, filler_type, force=False):
+        if getattr(self, "_filler_played", False) and not force:
+            return
+        self._filler_played = True
+        import random
+        persona = self.persona.current
+        phrases = {
+            "butler": {
+                "action": ["Right away, Sir.", "At once, Sir.", "I shall see to it immediately, Sir."],
+                "query": ["Let me check that, Sir.", "Retrieving the requested data, Sir.", "Allow me to look that up, Sir."],
+                "thought": ["Just a moment, Sir.", "Allow me to process that, Sir.", "One moment, Sir."],
+            },
+            "friend": {
+                "action": ["On it.", "You got it.", "Consider it done."],
+                "query": ["Let me look that up.", "Checking now.", "I'm on it, give me a sec."],
+                "thought": ["Give me a second.", "Let me think...", "Hold on a sec."],
+            }
+        }
+        fallback = {"action": ["Processing."], "query": ["Checking."], "thought": ["Thinking."]}
+        
+        pool = phrases.get(persona, fallback).get(filler_type, ["Just a moment."])
+        phrase = random.choice(pool)
+        self.speaker.speak_async(phrase)
 
     def _naturalize(self, text):
         if not text or text.endswith("?") or len(text) < 5:
@@ -448,9 +551,6 @@ class AtlasCore:
 
         playlist = brain_params.get("playlist")
         if playlist:
-            lower = playlist.lower().replace("_", " ")
-            if lower in ("liked songs", "saved songs", "my library"):
-                return None
             return {"query": playlist, "type": "playlist"}
 
         return None
@@ -522,7 +622,7 @@ class AtlasCore:
             fs, duration = 22050, 0.28
             t = np.linspace(0, duration, int(fs * duration), endpoint=False)
             tone = np.sin(2 * np.pi * 880.0 * t)
-            chime = (tone * 0.6 * 32767).astype(np.int16)
+            chime = (tone * 0.15 * 32767).astype(np.int16)
             wav_write.write(self._chime_path, fs, chime)
         except: pass
 

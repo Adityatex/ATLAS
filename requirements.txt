@@ -15,3 +15,7 @@ openwakeword
 google-api-python-client
 google-auth-httplib2
 google-auth-oauthlib
+piper-tts
+PyGetWindow
+PyAutoGUI
+playwright-stealth

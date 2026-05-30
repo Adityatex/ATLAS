@@ -11,14 +11,7 @@ tts:
   rate: 1.0
   piper:
     model_path: "models/piper/en_US-ryan-medium.onnx"
-    exe_path: "bin/piper/piper.exe"
-  kokoro:
-    model_path: "models/kokoro/kokoro-v0_19.onnx"
-    voices_path: "models/kokoro/voices.bin"
-    default_voice: "bm_lewis"
-    voice_map:
-      butler: "bm_lewis"
-      friend: "am_liam"
+    butler_model_path: "models/piper/en_US-hfc_male-medium.onnx"
   espeak_exe: "bin/piper/espeak-ng.exe"
   espeak_data: "bin/piper/espeak-ng-data"
 
@@ -70,10 +63,12 @@ desktop:
     - quick note
     - open browser
   workflow_requires_confirmation: true
+  confirmation_timeout: 15
 
 groq:
   api_key: ""
-  model: "llama-3.1-8b-instant"
+  chat_model: "llama-3.3-70b-versatile"
+  tool_model: "llama-3.1-8b-instant"
   max_history_turns: 10
 
 ollama:
@@ -95,8 +90,13 @@ spotify:
 
 browser:
   headless: false
-  chrome_profile_path: ""
-  data_dir: "data/browser_profiles"
+  executable_path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+  source_profile_path: "C:\\Users\\ACER\\AppData\\Local\\Google\\Chrome\\User Data"
+  source_profile_name: "Profile 2"
+  copied_profile_dir: "C:\\Users\\ACER\\.atlas\\chrome-profile"
+  search_engine: "google"
+  auto_manage: true
+  restart_interval_min: 45
 
 persona:
   default: "butler"

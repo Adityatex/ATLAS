@@ -13,6 +13,12 @@ import yaml
 from core.logger import logger
 from core.tools.desktop_apps import parse_desktop_app_intent, DesktopAppIntent
 
+_DESKTOP_ACTIONS = {
+    "focus", "minimize", "maximize", "restore", "close", "move", "tile",
+    "list", "launch", "kill", "running",
+    "stats", "active_window", "displays",
+}
+
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = ROOT / "config" / "settings.yaml"
@@ -24,13 +30,15 @@ DesktopResult = namedtuple("DesktopResult", [
     "requires_input", "requires_confirmation",
     "input_prompt", "confirmation_prompt",
     "user_message", "speech_text",
+    "confirmation_timeout",
 ])
 
 
 def _make_result(ok=True, action="", app="", data=None, target="",
                   requires_input=False, requires_confirmation=False,
                   input_prompt="", confirmation_prompt="",
-                  user_message="", speech_text=""):
+                  user_message="", speech_text="",
+                  confirmation_timeout=0):
     return DesktopResult(
         ok=ok, action=action, app=app, data=data or {},
         target=target, requires_input=requires_input,
@@ -39,6 +47,7 @@ def _make_result(ok=True, action="", app="", data=None, target="",
         confirmation_prompt=confirmation_prompt,
         user_message=user_message,
         speech_text=speech_text or user_message,
+        confirmation_timeout=confirmation_timeout,
     )
 
 
@@ -168,6 +177,7 @@ class DesktopToolWrapper:
         self._hotkey_allowlist = desktop_cfg.get("hotkey_allowlist", [])
         self._workflow_allowlist = desktop_cfg.get("workflow_allowlist", [])
         self._workflow_requires_confirmation = desktop_cfg.get("workflow_requires_confirmation", True)
+        self._confirmation_timeout = desktop_cfg.get("confirmation_timeout", 15)
 
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         self._log_path = LOG_DIR / "desktop_actions.jsonl"
@@ -175,9 +185,13 @@ class DesktopToolWrapper:
         logger.info(f"DesktopToolWrapper initialized: {len(self._app_allowlist)} apps allowlisted")
 
     def run_command(self, text, confirmed=False, stop_event=None, data_override=None):
-        intent = parse_desktop_app_intent(text)
-        if intent is None and data_override:
+        intent = None
+        if data_override:
             intent = self._intent_from_tool_data(text, data_override)
+            
+        if intent is None:
+            intent = parse_desktop_app_intent(text)
+            
         if intent is None:
             return _make_result(
                 ok=False, user_message="I couldn't understand that desktop command.",
@@ -210,6 +224,9 @@ class DesktopToolWrapper:
 
         if app == "app" and action == "launch":
             return self._route_app_launch(data)
+
+        if app == "desktop":
+            return self._route_desktop(action, data, confirmed)
 
         return _make_result(
             ok=False, user_message="Unsupported desktop command.",
@@ -247,6 +264,9 @@ class DesktopToolWrapper:
             payload = dict(data)
             payload.setdefault("action", "send")
             return DesktopAppIntent("whatsapp", "send", payload, text)
+
+        if action in _DESKTOP_ACTIONS:
+            return DesktopAppIntent("desktop", action, dict(data), text)
 
         return None
 
@@ -286,24 +306,40 @@ class DesktopToolWrapper:
         except Exception:
             pass
 
+    def _get_spotify_agent(self):
+        if not hasattr(self, "_spotify_agent") or self._spotify_agent is None:
+            from .spotify_agent import SpotifyAgent
+            client_id = self.config.get("spotify", {}).get("client_id", "")
+            client_secret = self.config.get("spotify", {}).get("client_secret", "")
+            refresh_token = self.config.get("spotify", {}).get("refresh_token", "")
+
+            self._spotify_agent = SpotifyAgent(
+                client_id=client_id or os.getenv("SPOTIFY_CLIENT_ID"),
+                client_secret=client_secret or os.getenv("SPOTIFY_CLIENT_SECRET"),
+                refresh_token=refresh_token or os.getenv("SPOTIFY_REFRESH_TOKEN"),
+            )
+        return self._spotify_agent
+
     def _route_spotify(self, text, data, confirmed):
-        from .spotify_agent import SpotifyAgent
-
-        client_id = self.config.get("spotify", {}).get("client_id", "")
-        client_secret = self.config.get("spotify", {}).get("client_secret", "")
-        refresh_token = self.config.get("spotify", {}).get("refresh_token", "")
-
-        agent = SpotifyAgent(
-            client_id=client_id or os.getenv("SPOTIFY_CLIENT_ID"),
-            client_secret=client_secret or os.getenv("SPOTIFY_CLIENT_SECRET"),
-            refresh_token=refresh_token or os.getenv("SPOTIFY_REFRESH_TOKEN"),
-        )
+        agent = self._get_spotify_agent()
 
         if agent.available:
             result = agent.run_command(text, confirmed=confirmed, data_override=data)
             self._log_action("spotify", result.get("action", "unknown"), data, result.get("success", False))
+            
             if not result.get("success"):
+                if result.get("needs_launch"):
+                    self.bridge.launch_app("spotify")
+                    import time
+                    time.sleep(8)
+                    retry_result = agent.run_command(text, confirmed=confirmed, data_override=data)
+                    self._log_action("spotify", retry_result.get("action", "unknown"), data, retry_result.get("success", False))
+                    if retry_result.get("success"):
+                        return _make_result(ok=True, action=retry_result.get("action", ""), app="spotify", user_message="I've opened Spotify and started your music.")
+                    else:
+                        return _make_result(ok=True, action="launch", app="spotify", user_message="I opened Spotify, but couldn't start the music. You might need to press play manually once.")
                 return _make_result(ok=False, user_message=result.get("message", "Spotify command failed."))
+                
             return _make_result(
                 ok=True, action=result.get("action", ""), app="spotify",
                 user_message=result.get("message", "Done."),
@@ -429,3 +465,52 @@ class DesktopToolWrapper:
         if success:
             return _make_result(ok=True, action="launch", app="app", target=app_name, user_message=f"Opening {app_name}.")
         return _make_result(ok=False, user_message=f"Could not open {app_name}.")
+
+    def _route_desktop(self, action, data, confirmed):
+        from .desktop_automation import DesktopAutomationAgent
+        agent = DesktopAutomationAgent()
+
+        action_map = {
+            "focus": lambda: agent.focus_window(target),
+            "minimize": lambda: agent.minimize_window(target),
+            "maximize": lambda: agent.maximize_window(target),
+            "restore": lambda: agent.restore_window(target),
+            "close": lambda: agent.close_window(target, force=force),
+            "move": lambda: agent.move_window(target, display=data.get("display"), position=data.get("position"), size=data.get("size")),
+            "tile": lambda: agent.tile_windows(app_list, layout=data.get("layout", "side_by_side")),
+            "list": lambda: agent.list_windows(),
+            "launch": lambda: agent.launch_app(target, args=data.get("args"), elevate=data.get("elevate", False)),
+            "kill": lambda: agent.kill_app(target, graceful=not force),
+            "running": lambda: agent.app_running(target),
+            "stats": lambda: agent.get_system_stats(),
+            "active_window": lambda: agent.get_active_window_info(),
+            "displays": lambda: agent.get_displays(),
+        }
+
+        target = data.get("target", data.get("query", ""))
+        app_list = data.get("app_list", data.get("targets", [target] if target else []))
+        force = data.get("force", data.get("elevate", False))
+        needs_confirmation = action in ("close", "kill", "tile") and not confirmed
+
+        handler = action_map.get(action)
+        if handler is None:
+            return _make_result(ok=False, user_message=f"Unknown desktop action '{action}'.")
+
+        if needs_confirmation:
+            action_verb = {"close": "close", "kill": "force close", "tile": "tile windows of"}.get(action, action)
+            msg = f"Are you sure you want to {action_verb} {target or app_list}?"
+            return _make_result(
+                ok=True, action=action, app="desktop", data=data,
+                requires_confirmation=True, confirmation_prompt=msg,
+                user_message=msg, confirmation_timeout=self._confirmation_timeout,
+            )
+
+        result = handler()
+        self._log_action("desktop", action, data, result.get("success", False))
+        msg = result.get("message", "Done.")
+        return _make_result(
+            ok=result.get("success", False),
+            action=action, app="desktop",
+            user_message=msg,
+            speech_text=msg,
+        )

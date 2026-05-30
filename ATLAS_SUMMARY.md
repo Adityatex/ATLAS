@@ -23,7 +23,7 @@
 ### 2. Voice Interaction (Hands-Free)
 *   **Custom Wake Word**: "Hey Atlas" activation via a dedicated background inference engine.
 *   **Natural Speech-to-Text**: High-accuracy transcription using **Whisper**.
-*   **Neural TTS**: Natural, expressive voice response system utilizing **Piper (Ryan-Medium)**.
+*   **Neural TTS**: High-fidelity text-to-speech powered by **Kokoro (v0.19)** with native asynchronous streaming for ultra-low latency. **Piper** acts as a reliable fallback.
 *   **Voice Activity Detection (VAD)**: Intelligent silence detection for seamless conversational flow.
 
 ### 3. Desktop & Application Automation
@@ -75,15 +75,15 @@ ATLAS is designed as a modular, multimodal assistant that performs a wide range 
 
 ATLAS uses a layered intent router to decide what to do with each user request before the main assistant responds.
 
-- **Fast keyword path**: The router checks for regex patterns first, so common requests like stopping an action, browsing the web, sending WhatsApp messages, checking Gmail, or controlling the desktop can be classified immediately.
-- **LLM fallback path**: If no keyword rule matches, the router sends the request to an Ollama classifier with a strict label prompt and asks for a single intent label only.
+- **Fast keyword path**: The router checks for regex patterns first. Common requests like conversational greetings (e.g., "hello", "introduce yourself"), stopping actions, sending messages, or controlling the desktop are classified instantly, completely bypassing LLM latency.
+- **LLM fallback path**: If no keyword rule matches, the router sends the request to a local Ollama classifier with a strict prompt to determine a single intent label.
 - **Output**: The router returns an intent, a confidence score, and whether clarification is needed.
 - **Safety gate**: Dangerous actions are blocked or flagged for confirmation, while safe desktop/system actions can be passed through.
 
 **Model used by the intent router**
 
-- **Default classifier model**: `qwen2.5:0.5b` in Ollama, loaded from `config/settings.yaml`.
-- **Behavior**: This model is only used when keyword rules do not already identify the task, which keeps routing fast for common commands and smarter for ambiguous ones.
+- **Default classifier model**: `qwen2.5:0.5b` in Ollama, loaded from `config/settings.yaml`. This ultra-lightweight model is specifically configured to ensure sub-second routing, avoiding the heavy delays of 3B+ models.
+- **Behavior**: This model is only used when keyword rules do not already identify the task, keeping routing instant for everyday commands and intelligent for ambiguous ones.
 
 ## 💬 General Chat Handling
 
@@ -134,8 +134,9 @@ This section maps core tasks and subsystems in ATLAS to the primary models and l
     - **VAD module** — efficient voice-activity detection used to gate STT and avoid false triggers.
 
 - **Text-to-Speech (TTS)**
-    - **Piper** (`Ryan-Medium`) — primary neural TTS for expressive, low-latency responses.
-    - **espeak-ng** — fallback / locale TTS data (bundled under `bin/espeak-ng-data`).
+    - **Kokoro** (`kokoro-v0_19.onnx`) — primary high-fidelity neural TTS. It uses an asynchronous streaming architecture to seamlessly yield audio chunks, eliminating sentence-boundary pauses and latency.
+    - **Piper** (`Ryan-Medium`) — fast fallback neural TTS.
+    - **espeak-ng** — ultimate fallback TTS engine.
 
 - **Vision & Perception**
     - **Moondream** — visual analysis model used for screen/camera descriptions and basic object/scene recognition.

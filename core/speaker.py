@@ -26,48 +26,97 @@ DEFAULT_ESPEAK_DATA = ROOT / "bin" / "piper" / "espeak-ng-data"
 
 
 class PiperEngine:
-    def __init__(self, model_path, exe_path=None, config_path=None):
+    def __init__(self, model_path, config_path=None, lazy=False):
         self.model_path = Path(model_path)
-        self.exe_path = Path(exe_path) if exe_path else DEFAULT_PIPER_EXE
         self.config_path = Path(config_path) if config_path else self.model_path.with_suffix(".onnx.json")
         if not self.model_path.is_absolute():
             self.model_path = ROOT / self.model_path
-        if not self.exe_path.is_absolute():
-            self.exe_path = ROOT / self.exe_path
         if not self.config_path.is_absolute():
             self.config_path = ROOT / self.config_path
         self._sample_rate = None
+        self._voice = None
+        if not lazy:
+            self._load_model()
+
+    def _load_model(self):
+        if self.available and self._voice is None:
+            try:
+                from piper import PiperVoice
+                logger.info(f"Loading Piper model from {self.model_path}...")
+                self._voice = PiperVoice.load(str(self.model_path), str(self.config_path))
+                logger.info("Piper model loaded successfully")
+            except ImportError:
+                logger.error("piper-tts is not installed. Run 'pip install piper-tts'")
+            except Exception as e:
+                logger.error(f"Failed to load Piper model: {e}")
 
     @property
     def available(self):
-        return self.model_path.exists() and self.exe_path.exists()
+        return self.model_path.exists() and self.config_path.exists()
 
     @property
     def sample_rate(self):
         if self._sample_rate is not None:
             return self._sample_rate
+        if self._voice:
+            return self._voice.config.sample_rate
         try:
+            import json
             with open(self.config_path, "r") as f:
                 cfg = json.load(f)
             self._sample_rate = int(cfg.get("audio", {}).get("sample_rate", 22050))
-        except (FileNotFoundError, json.JSONDecodeError, KeyError, ValueError):
+        except Exception:
             self._sample_rate = 22050
         return self._sample_rate
 
     def synthesize(self, text):
         if not self.available:
             raise RuntimeError("Piper engine unavailable")
-        proc = subprocess.Popen(
-            [str(self.exe_path), "--model", str(self.model_path), "--output-raw", "--length-scale", "0.8"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-        raw, _ = proc.communicate(input=text.encode("utf-8"), timeout=30)
-        if not raw:
+        if self._voice is None:
+            self._load_model()
+        
+        audio_stream = self._voice.synthesize(text)
+        chunks = list(audio_stream)
+        if not chunks:
             raise RuntimeError("Piper produced no audio output")
+        
+        raw = b''.join([c.audio_int16_bytes for c in chunks])
+        import numpy as np
         audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
         return audio, self.sample_rate
+
+    def synthesize_stream(self, text):
+        if not self.available:
+            raise RuntimeError("Piper engine unavailable")
+        if self._voice is None:
+            self._load_model()
+            
+        import queue
+        import threading
+        import numpy as np
+        q = queue.Queue()
+
+        def _run_stream():
+            try:
+                audio_stream = self._voice.synthesize(text)
+                for chunk in audio_stream:
+                    audio_array = np.frombuffer(chunk.audio_int16_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                    q.put(("chunk", audio_array))
+                q.put(("done", None))
+            except Exception as e:
+                q.put(("error", e))
+
+        t = threading.Thread(target=_run_stream, daemon=True)
+        t.start()
+
+        while True:
+            msg_type, payload = q.get()
+            if msg_type == "chunk":
+                yield payload, self.sample_rate
+            elif msg_type == "done":
+                break
+            elif msg_type == "error":
+                raise payload
 
 
 class EspeakEngine:
@@ -132,53 +181,7 @@ class BeepEngine:
             audio[-fade_len:] *= np.linspace(1, 0, fade_len)
         return audio, self.sample_rate
 
-class KokoroEngine:
-    def __init__(self, model_path, voices_path, default_voice="bm_lewis"):
-        self.model_path = Path(model_path)
-        self.voices_path = Path(voices_path)
-        if not self.model_path.is_absolute():
-            self.model_path = ROOT / self.model_path
-        if not self.voices_path.is_absolute():
-            self.voices_path = ROOT / self.voices_path
-        self.default_voice = default_voice
-        self._kokoro = None
-        self._sample_rate = 24000
-        self._load_model()
 
-    def _load_model(self):
-        if self.available and self._kokoro is None:
-            import numpy as np
-            original_load = np.load
-            def patched_load(*args, **kwargs):
-                kwargs['allow_pickle'] = True
-                return original_load(*args, **kwargs)
-            np.load = patched_load
-
-            from kokoro_onnx import Kokoro
-            logger.info(f"Loading Kokoro model from {self.model_path}...")
-            self._kokoro = Kokoro(str(self.model_path), str(self.voices_path))
-            logger.info("Kokoro model loaded successfully")
-
-    @property
-    def available(self):
-        try:
-            import kokoro_onnx
-            return self.model_path.exists() and self.voices_path.exists()
-        except ImportError:
-            return False
-
-    @property
-    def sample_rate(self):
-        return self._sample_rate
-
-    def synthesize(self, text, voice=None):
-        if not self.available:
-            raise RuntimeError("Kokoro engine unavailable")
-        if self._kokoro is None:
-            self._load_model()
-        v = voice or self.default_voice
-        audio, sr = self._kokoro.create(text, voice=v, speed=1.0)
-        return audio, sr
 
 
 class Speaker:
@@ -207,19 +210,9 @@ class Speaker:
         butler_model = Path(piper_cfg.get("butler_model_path", DEFAULT_BUTLER_MODEL))
         butler_config = butler_model.with_suffix(".onnx.json")
 
-        kokoro_cfg = tts_cfg.get("kokoro", {})
-        kokoro_model = Path(kokoro_cfg.get("model_path", ROOT / "models" / "kokoro" / "kokoro-v0_19.onnx"))
-        kokoro_voices = Path(kokoro_cfg.get("voices_path", ROOT / "models" / "kokoro" / "voices.bin"))
-        default_kokoro_voice = kokoro_cfg.get("default_voice", "bm_lewis")
-        self.kokoro_voice_map = kokoro_cfg.get("voice_map", {
-            "butler": "bm_lewis",
-            "friend": "am_liam",
-        })
-
         self._engines = [
-            KokoroEngine(kokoro_model, kokoro_voices, default_kokoro_voice),
-            PiperEngine(piper_model, piper_exe, piper_config),
-            PiperEngine(butler_model, piper_exe, butler_config),
+            PiperEngine(butler_model, butler_config, lazy=False),
+            PiperEngine(piper_model, piper_config, lazy=True),
             EspeakEngine(espeak_exe, espeak_data),
             BeepEngine(),
         ]
@@ -247,26 +240,39 @@ class Speaker:
         logger.info(f"ATLAS says: {text}")
         self._stop_event.clear()
         
-        sentences = self._split_sentences(text)
-        if not sentences:
-            return
-
         audio_queue = queue.Queue()
 
         def producer():
-            for sentence in sentences:
-                if self._stop_event.is_set():
-                    break
+            if hasattr(self._active_engine, "synthesize_stream"):
                 try:
-                    audio, sample_rate = self._active_engine.synthesize(sentence)
-                    sample_rate = int(sample_rate)
-                    if self._rate != 1.0:
-                        audio = self._apply_rate(audio, self._rate)
-                    audio = np.clip(audio * self._volume, -1.0, 1.0).astype(np.float32)
-                    audio_queue.put((audio, sample_rate))
+                    for audio, sample_rate in self._active_engine.synthesize_stream(text):
+                        if self._stop_event.is_set():
+                            break
+                        sample_rate = int(sample_rate)
+                        if self._rate != 1.0:
+                            audio = self._apply_rate(audio, self._rate)
+                        audio = np.clip(audio * self._volume, -1.0, 1.0).astype(np.float32)
+                        audio_queue.put((audio, sample_rate))
                 except Exception as e:
-                    logger.error(f"TTS synthesis failed for chunk: {e}")
-                    break
+                    logger.error(f"TTS stream failed: {e}")
+            else:
+                sentences = self._split_sentences(text)
+                if not sentences:
+                    audio_queue.put(None)
+                    return
+                for sentence in sentences:
+                    if self._stop_event.is_set():
+                        break
+                    try:
+                        audio, sample_rate = self._active_engine.synthesize(sentence)
+                        sample_rate = int(sample_rate)
+                        if self._rate != 1.0:
+                            audio = self._apply_rate(audio, self._rate)
+                        audio = np.clip(audio * self._volume, -1.0, 1.0).astype(np.float32)
+                        audio_queue.put((audio, sample_rate))
+                    except Exception as e:
+                        logger.error(f"TTS synthesis failed for chunk: {e}")
+                        break
             audio_queue.put(None)
 
         prod_thread = threading.Thread(target=producer, daemon=True)
@@ -319,23 +325,21 @@ class Speaker:
 
     def set_voice(self, voice_name):
         voice_name_lower = voice_name.lower().strip()
-        is_kokoro_available = self._engines[0].available
 
-        if is_kokoro_available:
-            self._active_engine = self._engines[0]
-            mapped_voice = self.kokoro_voice_map.get(voice_name_lower, voice_name_lower)
-            self._active_engine.default_voice = mapped_voice
-            logger.info(f"Kokoro active voice set to: {mapped_voice}")
+        if voice_name_lower == "butler":
+            self._active_engine = self._engines[0] if self._engines[0].available else self._engines[1]
+            logger.info("Voice switched to: piper butler (hfc_male)")
+        elif voice_name_lower == "friend" or voice_name_lower == "ryan":
+            self._active_engine = self._engines[1] if self._engines[1].available else self._engines[0]
+            logger.info("Voice switched to: piper friend (ryan)")
+        elif voice_name_lower == "espeak":
+            self._active_engine = self._engines[2]
+            logger.info("Voice switched to: espeak")
+        elif voice_name_lower == "beep":
+            self._active_engine = self._engines[3]
+            logger.info("Voice switched to: beep")
         else:
-            if voice_name_lower == "ryan":
-                self._active_engine = self._engines[1]
-            elif voice_name_lower == "butler":
-                self._active_engine = self._engines[2] if self._engines[2].available else self._engines[1]
-            elif voice_name_lower == "espeak":
-                self._active_engine = self._engines[3]
-            elif voice_name_lower == "beep":
-                self._active_engine = self._engines[4]
-            logger.info(f"Voice switched to: {voice_name}")
+            logger.info(f"Voice switched to fallback: {voice_name}")
 
     def set_volume(self, volume):
         self._volume = max(0.0, min(1.0, float(volume)))

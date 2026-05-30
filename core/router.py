@@ -3,6 +3,8 @@ import re
 import time
 from enum import Enum
 from pathlib import Path
+import os
+import os
 
 import yaml
 
@@ -41,6 +43,8 @@ class Intent(Enum):
     MEMORY_RECALL = "memory_recall"
     FAST_QUERY = "fast_query"
     SYSTEM_STATUS = "system_status"
+    DESKTOP_WINDOW = "desktop_window"
+    DESKTOP_SYSTEM = "desktop_system"
     ANDROID_CONTROL = "android_control"
     PERSONA_SWITCH = "persona_switch"
     CLARIFICATION = "clarification"
@@ -91,6 +95,8 @@ LOCAL_TOOL_INTENTS = {
     Intent.VISION_CAMERA,
     Intent.FAST_QUERY,
     Intent.SYSTEM_STATUS,
+    Intent.DESKTOP_WINDOW,
+    Intent.DESKTOP_SYSTEM,
     Intent.ANDROID_CONTROL,
     Intent.PERSONA_SWITCH,
 }
@@ -115,9 +121,10 @@ class KeywordRule:
 
 
 class OllamaToolRouter:
-    def __init__(self, host="http://127.0.0.1:11434", model="qwen2.5:3b"):
+    def __init__(self, host="http://127.0.0.1:11434", tool_model="qwen2.5:3b", classifier_model="qwen2.5:0.5b"):
         self.host = host.rstrip("/")
-        self.model = model
+        self.tool_model = tool_model
+        self.classifier_model = classifier_model
         self._available = None
 
     @property
@@ -134,39 +141,146 @@ class OllamaToolRouter:
         except Exception:
             self._available = False
 
+    def _classify_domain(self, text):
+        text_lower = text.lower()
+        
+        is_question = re.search(r'\b(suggest|recommend|what|how|who|chat|tell me)\b', text_lower)
+        is_explicit_command = re.search(r'\b(play|put on|open|launch|message|email|search)\b', text_lower)
+        
+        if is_question and not is_explicit_command:
+            pass # Let the LLM handle ambiguous conversational questions
+        else:
+            if re.search(r'\b(play|put on|spotify|youtube|songs?|music|playlists?|albums?)\b', text_lower):
+                return "media"
+            if re.search(r'\b(whatsapp|message|email|gmail)\b', text_lower):
+                return "communication"
+            if re.search(r'\b(open|launch|close|folder|file|system)\b', text_lower):
+                return "system"
+            if re.search(r'\b(search|browser|url|website|google)\b', text_lower):
+                return "web"
+
+        prompt = (
+            "You are ATLAS's domain classifier. Categorize the user's request into exactly one of these domains:\n"
+            "1. media: Playing music, Spotify, YouTube, play/pause controls. (Use this for any request starting with 'Play' or 'Put on')\n"
+            "2. communication: WhatsApp, email, messages.\n"
+            "3. system: Desktop apps, files, folders, volume, status, workflows.\n"
+            "4. web: Web browsing, factual search, opening URLs.\n"
+            "5. chat: General conversation, remembering facts, vision analysis, calculations, time/weather.\n\n"
+            "Rules:\n"
+                "- If the user asks to 'play' or 'put on' a song, video, artist, album, or playlist, MUST choose 'media'.\n"
+                "- If the user expresses a preference (like/love) AND asks to play something, the domain is STILL 'media'.\n"
+                "- Output ONLY a JSON object with the key 'domain'. Example: {\"domain\": \"media\"}\n\n"
+            f"User request: {text}"
+        )
+        try:
+            import requests
+            r = requests.post(
+                f"{self.host}/api/chat",
+                json={
+                    "model": self.classifier_model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "stream": False,
+                    "format": "json",
+                    "options": {"temperature": 0.0, "num_predict": 50},
+                },
+                timeout=10,
+            )
+            r.raise_for_status()
+            content = r.json().get("message", {}).get("content", "").strip()
+            payload = self._parse_json(content)
+            domain = str(payload.get("domain", "")).strip().lower()
+            if domain not in ["system", "communication", "media", "web", "chat"]:
+                domain = "chat"
+            return domain
+        except Exception as e:
+            logger.warning(f"Domain classifier failed: {e}")
+            return "chat"
+
     def route(self, text):
         if not self.available:
             return {"intent": Intent.UNKNOWN.value, "confidence": 0.0, "clarification": False, "path": "unavailable"}
 
+        # Stage 1: Domain Classification
+        domain = self._classify_domain(text)
+        logger.info(f"LLM domain classification: {domain}")
+
+        # Stage 2: Tool Routing within the domain
+        text_lower = text.lower()
+        include_youtube = "youtube" in text_lower or "video" in text_lower
+
+        tools = []
+        rules = []
+
+        if domain == "system":
+            tools = [
+                "- desktop_launch: open an app. data={\"app\": app name}\n",
+                "- desktop_window: window management (focus, minimize, maximize, restore, close, move, tile, list). data={\"action\":\"focus|minimize|maximize|restore|close|move|tile|list\", \"target\": window or process name, \"layout\":\"side_by_side|left_stacked|grid\", \"display\": optional display name}\n",
+                "- desktop_file: file/folder operation. data={\"action\":\"create_folder|delete|open_folder\", \"path\": string}\n",
+                "- desktop_workflow: workflow. data={\"workflow\": string}\n",
+                "- system_status: system/PC status. data={}\n",
+                "- desktop_system: app lifecycle and system telemetry. data={\"action\":\"launch|kill|running|stats|active_window|displays\", \"target\": process/app name, \"force\": optional bool}\n"
+            ]
+            rules = [
+                "- For 'focus', 'minimize', 'maximize', 'restore', 'close', 'move', or 'tile' window commands, use desktop_window.\n",
+                "- For 'open' or 'launch' an app by name, use desktop_launch. For 'launch' with a specific path or args, use desktop_system with action=launch.\n",
+                "- For 'kill', 'close app', 'force close', or 'quit' an application, use desktop_system with action=kill. Set force=true only if the user says 'force' or 'kill'.\n",
+                "- For 'is X running' or 'check if X is open', use desktop_system with action=running.\n",
+                "- For system stats (CPU, memory, disk), use desktop_system with action=stats.\n",
+                "- For 'what window is active' or 'what's on top', use desktop_system with action=active_window.\n",
+                "- For 'list displays' or 'monitor info', use desktop_system with action=displays.\n",
+                "- For 'list windows' or 'what's open', use desktop_window with action=list.\n",
+            ]
+        elif domain == "communication":
+            tools = [
+                "- whatsapp_send: WhatsApp message. data={\"action\":\"send\", \"recipient\": contact/person, \"message\": exact message body}\n",
+                "- gmail_check: check email. data={}\n",
+                "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n"
+            ]
+            rules = [
+                "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n"
+            ]
+        elif domain == "media":
+            tools = [
+                "- spotify_play: ALWAYS use this for playing music, songs, artists, playlists, or albums. data={\"query\": song/artist/album/playlist name, \"type\":\"track|album|playlist|artist\", \"artist\": optional string}\n",
+                "- spotify_control: playback control. data={\"action\":\"pause|resume|next|previous|shuffle_on|shuffle_off\"}\n",
+                "- spotify_like: like or save a song/album, or unlike/remove a song/album. data={\"action\":\"like|unlike|save_album|remove_album\", \"query\": \"optional specific song/album name\"}\n"
+            ]
+            if include_youtube:
+                tools.append("- youtube_play: play YouTube videos. data={\"action\":\"play\",\"query\": string}\n")
+            rules = [
+                "- Any request starting with \"play\", \"put on\", or asking for music MUST route to spotify_play.\n",
+                "- Understand casual phrasing. Example: \"It's been a long day, put on some Childish Gambino\" => spotify_play with query \"Childish Gambino\", type \"artist\".\n",
+                "- For mood/genre/vibe requests (chill, study, workout, focus, sleep, relax, sad, happy, lazy, lo-fi, etc.), use type=\"playlist\".\n",
+                "- For album requests, use type=\"album\". Example: \"Play Hurry Up Tomorrow by The Weeknd\" => query=\"Hurry Up Tomorrow\", type=\"album\", artist=\"The Weeknd\".\n",
+                "- For specific songs, use type=\"track\". Example: \"Play CN Tower by Drake\" => query=\"CN Tower\", type=\"track\", artist=\"Drake\".\n",
+                "- For artist name only with no mood context, use type=\"artist\". Example: \"put on some Drake\" => query=\"Drake\", type=\"artist\".\n",
+                "- IMPORTANT: If the user expresses liking something ('I like', 'I love', 'I really like') followed by a request to play it ('play it', 'put it on'), route to spotify_play, NOT spotify_like. The word 'like' in 'I like X... can you play it' is an opinion, not a save/favorite request.\n",
+                "- spotify_like is ONLY for explicit requests to save/favorite/unlike a currently playing song, a named song, or an album (e.g., 'like this song', 'save this album', 'unlike this').\n"
+            ]
+        elif domain == "web":
+            tools = [
+                "- browser_search: web search/factual lookup. data={\"query\": string}\n",
+                "- browser_open_url: open a URL. data={\"url\": string}\n"
+            ]
+        else: # chat
+            tools = [
+                "- general_chat: conversational requests or personal questions. data={}\n",
+                "- memory_save: remember a fact. data={\"fact\": string}\n",
+                "- memory_recall: recall memory. data={\"query\": string}\n",
+                "- fast_query: time/weather/date/calculation/conversion. data={\"query\": string}\n",
+                "- vision_screen: analyze screen. data={\"question\": original request}\n",
+                "- vision_camera: use camera. data={\"question\": original request}\n"
+            ]
+
+        tools_str = "".join(tools)
+        rules_str = "".join(rules)
+        if rules_str:
+            rules_str = f"Rules:\n{rules_str}"
+
         prompt = (
             "You are ATLAS's local tool router. Convert the user's request into exactly one JSON object. "
             "Do not answer the user. Do not include markdown. Use null for missing optional fields.\n\n"
-            "Available tools and required data:\n"
-            "- general_chat: conversational requests or personal questions. data={}\n"
-            "- browser_search: web search/factual lookup. data={\"query\": string}\n"
-            "- browser_open_url: open a URL. data={\"url\": string}\n"
-            "- youtube_play: play/search YouTube. data={\"action\":\"play\",\"query\": string}\n"
-            "- spotify_play: play music. data={\"query\": song/artist/album/playlist, \"type\":\"track|album|playlist|artist\", \"artist\": optional string}\n"
-            "- spotify_control: playback control. data={\"action\":\"pause|resume|next|previous|shuffle_on|shuffle_off\"}\n"
-            "- whatsapp_send: WhatsApp message. data={\"action\":\"send\", \"recipient\": contact/person, \"message\": exact message body}\n"
-            "- gmail_check: check email. data={}\n"
-            "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n"
-            "- desktop_launch: open an app. data={\"app\": app name}\n"
-            "- desktop_file: file/folder operation. data={\"action\":\"create_folder|delete|open_folder\", \"path\": string}\n"
-            "- desktop_workflow: workflow. data={\"workflow\": string}\n"
-            "- vision_screen: analyze screen. data={\"question\": original request}\n"
-            "- vision_camera: use camera. data={\"question\": original request}\n"
-            "- memory_save: remember a fact. data={\"fact\": string}\n"
-            "- memory_recall: recall memory. data={\"query\": string}\n"
-            "- fast_query: time/weather/date/calculation/conversion. data={\"query\": string}\n"
-            "- system_status: system/PC status. data={}\n\n"
-            "Rules:\n"
-            "- Understand casual phrasing. Example: \"It's been a long day, put on some Childish Gambino\" "
-            "=> spotify_play with query \"Childish Gambino\".\n"
-            "- Extract only the actual message body for WhatsApp/email. Example: "
-            "\"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" "
-            "=> recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n"
-            "- If the user is just talking to ATLAS, choose general_chat.\n"
+            f"Available tools and required data:\n{tools_str}\n{rules_str}"
             "- Return JSON with keys: intent, tool, confidence, data, clarification.\n\n"
             f"User request: {text}"
         )
@@ -176,7 +290,7 @@ class OllamaToolRouter:
             r = requests.post(
                 f"{self.host}/api/chat",
                 json={
-                    "model": self.model,
+                    "model": self.tool_model,
                     "messages": [{"role": "user", "content": prompt}],
                     "stream": False,
                     "format": "json",
@@ -200,6 +314,11 @@ class OllamaToolRouter:
             if intent == Intent.UNKNOWN.value and tool in valid_intents:
                 intent = tool
             data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            
+            if intent == Intent.UNKNOWN.value and data.get("action") in ("like", "unlike", "save_album", "remove_album"):
+                intent = Intent.SPOTIFY_LIKE.value
+                tool = "spotify_like"
+                
             return {
                 "intent": intent,
                 "tool": tool,
@@ -234,6 +353,150 @@ class OllamaToolRouter:
         return mapping.get(tool, tool)
 
 
+class GroqToolRouter(OllamaToolRouter):
+    def __init__(self, host="http://127.0.0.1:11434", classifier_model="qwen2.5:0.5b", groq_api_key="", groq_model="llama-3.1-8b-instant"):
+        super().__init__(host=host, tool_model=None, classifier_model=classifier_model)
+        self.groq_api_key = groq_api_key
+        self.groq_model = groq_model
+
+    def route(self, text):
+        if not self.available:
+            return {"intent": Intent.UNKNOWN.value, "confidence": 0.0, "clarification": False, "path": "unavailable"}
+
+        # Stage 1: Domain Classification
+        domain = self._classify_domain(text)
+        logger.info(f"LLM domain classification: {domain}")
+
+        # Stage 2: Tool Routing within the domain using Groq
+        text_lower = text.lower()
+        include_youtube = "youtube" in text_lower or "video" in text_lower
+
+        tools = []
+        rules = []
+
+        if domain == "system":
+            tools = [
+                "- desktop_launch: open an app. data={\"app\": app name}\n",
+                "- desktop_window: window management (focus, minimize, maximize, restore, close, move, tile, list). data={\"action\":\"focus|minimize|maximize|restore|close|move|tile|list\", \"target\": window or process name, \"layout\":\"side_by_side|left_stacked|grid\", \"display\": optional display name}\n",
+                "- desktop_file: file/folder operation. data={\"action\":\"create_folder|delete|open_folder\", \"path\": string}\n",
+                "- desktop_workflow: workflow. data={\"workflow\": string}\n",
+                "- system_status: system/PC status. data={}\n",
+                "- desktop_system: app lifecycle and system telemetry. data={\"action\":\"launch|kill|running|stats|active_window|displays\", \"target\": process/app name, \"force\": optional bool}\n"
+            ]
+            rules = [
+                "- For 'focus', 'minimize', 'maximize', 'restore', 'close', 'move', or 'tile' window commands, use desktop_window.\n",
+                "- For 'open' or 'launch' an app by name, use desktop_launch. For 'launch' with a specific path or args, use desktop_system with action=launch.\n",
+                "- For 'kill', 'close app', 'force close', or 'quit' an application, use desktop_system with action=kill. Set force=true only if the user says 'force' or 'kill'.\n",
+                "- For 'is X running' or 'check if X is open', use desktop_system with action=running.\n",
+                "- For system stats (CPU, memory, disk), use desktop_system with action=stats.\n",
+                "- For 'what window is active' or 'what's on top', use desktop_system with action=active_window.\n",
+                "- For 'list displays' or 'monitor info', use desktop_system with action=displays.\n",
+                "- For 'list windows' or 'what's open', use desktop_window with action=list.\n",
+            ]
+        elif domain == "communication":
+            tools = [
+                "- whatsapp_send: WhatsApp message. data={\"action\":\"send\", \"recipient\": contact/person, \"message\": exact message body}\n",
+                "- gmail_check: check email. data={}\n",
+                "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n"
+            ]
+            rules = [
+                "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n"
+            ]
+        elif domain == "media":
+            tools = [
+                "- spotify_play: ALWAYS use this for playing music, songs, artists, playlists, or albums. data={\"query\": song/artist/album/playlist name, \"type\":\"track|album|playlist|artist\", \"artist\": optional string}\n",
+                "- spotify_control: playback control. data={\"action\":\"pause|resume|next|previous|shuffle_on|shuffle_off\"}\n",
+                "- spotify_like: like or save a song/album, or unlike/remove a song/album. data={\"action\":\"like|unlike|save_album|remove_album\", \"query\": \"optional specific song/album name\"}\n"
+            ]
+            if include_youtube:
+                tools.append("- youtube_play: play YouTube videos. data={\"action\":\"play\",\"query\": string}\n")
+            rules = [
+                "- Any request starting with \"play\", \"put on\", or asking for music MUST route to spotify_play.\n",
+                "- Understand casual phrasing. Example: \"It's been a long day, put on some Childish Gambino\" => spotify_play with query \"Childish Gambino\", type \"artist\".\n",
+                "- For mood/genre/vibe requests (chill, study, workout, focus, sleep, relax, sad, happy, lazy, lo-fi, etc.), use type=\"playlist\".\n",
+                "- For album requests, use type=\"album\". Example: \"Play Hurry Up Tomorrow by The Weeknd\" => query=\"Hurry Up Tomorrow\", type=\"album\", artist=\"The Weeknd\".\n",
+                "- For specific songs, use type=\"track\". Example: \"Play CN Tower by Drake\" => query=\"CN Tower\", type=\"track\", artist=\"Drake\".\n",
+                "- For artist name only with no mood context, use type=\"artist\". Example: \"put on some Drake\" => query=\"Drake\", type=\"artist\".\n",
+                "- IMPORTANT: If the user expresses liking something ('I like', 'I love', 'I really like') followed by a request to play it ('play it', 'put it on'), route to spotify_play, NOT spotify_like. The word 'like' in 'I like X... can you play it' is an opinion, not a save/favorite request.\n",
+                "- spotify_like is ONLY for explicit requests to save/favorite/unlike a currently playing song, a named song, or an album (e.g., 'like this song', 'save this album', 'unlike this').\n"
+            ]
+        elif domain == "web":
+            tools = [
+                "- browser_search: web search/factual lookup. data={\"query\": string}\n",
+                "- browser_open_url: open a URL. data={\"url\": string}\n"
+            ]
+        else: # chat
+            tools = [
+                "- general_chat: conversational requests or personal questions. data={}\n",
+                "- memory_save: remember a fact. data={\"fact\": string}\n",
+                "- memory_recall: recall memory. data={\"query\": string}\n",
+                "- fast_query: time/weather/date/calculation/conversion. data={\"query\": string}\n",
+                "- vision_screen: analyze screen. data={\"question\": original request}\n",
+                "- vision_camera: use camera. data={\"question\": original request}\n"
+            ]
+
+        tools_str = "".join(tools)
+        rules_str = "".join(rules)
+        if rules_str:
+            rules_str = f"Rules:\n{rules_str}"
+
+        prompt = (
+            "You are ATLAS's local tool router. Convert the user's request into exactly one JSON object. "
+            "Do not answer the user. Do not include markdown. Use null for missing optional fields.\n\n"
+            f"Available tools and required data:\n{tools_str}\n{rules_str}"
+            "- Return JSON with keys: intent, tool, confidence, data, clarification.\n\n"
+        )
+
+        try:
+            if not self.groq_api_key:
+                raise ValueError("No Groq API key provided for GroqToolRouter.")
+                
+            from groq import Groq
+            client = Groq(api_key=self.groq_api_key)
+            
+            completion = client.chat.completions.create(
+                model=self.groq_model,
+                messages=[
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": text}
+                ],
+                temperature=0.0,
+                response_format={"type": "json_object"},
+            )
+            content = completion.choices[0].message.content.strip()
+            
+            payload = self._parse_json(content)
+            tool = str(payload.get("tool") or "").strip().lower()
+            raw_intent = str(payload.get("intent") or "").strip().lower()
+            intent = raw_intent if raw_intent and raw_intent != Intent.UNKNOWN.value else tool
+            valid_intents = {i.value for i in Intent}
+            if intent not in valid_intents:
+                intent = self._tool_to_intent(intent)
+            if intent not in valid_intents:
+                logger.debug(f"Tool router returned unknown intent: {payload}")
+                intent = Intent.UNKNOWN.value
+            tool = tool or intent
+            if intent == Intent.UNKNOWN.value and tool in valid_intents:
+                intent = tool
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            
+            if intent == Intent.UNKNOWN.value and data.get("action") in ("like", "unlike", "save_album", "remove_album"):
+                intent = Intent.SPOTIFY_LIKE.value
+                tool = "spotify_like"
+                
+            return {
+                "intent": intent,
+                "tool": tool,
+                "data": data,
+                "confidence": float(payload.get("confidence", 0.75) or 0.75),
+                "clarification": bool(payload.get("clarification", False)),
+                "path": "llm_tool",
+            }
+
+        except Exception as e:
+            logger.warning(f"Groq tool router failed: {e}")
+            return {"intent": Intent.UNKNOWN.value, "confidence": 0.0, "clarification": False, "path": "error"}
+
 class IntentRouter:
     def __init__(self, config_path=None):
         if config_path is None:
@@ -245,14 +508,24 @@ class IntentRouter:
             self.config = config_path
 
         ollama_cfg = self.config.get("ollama", {})
-        tool_model = ollama_cfg.get("tool_model", ollama_cfg.get("brain_model", "qwen2.5:3b"))
+        groq_cfg = self.config.get("groq", {})
+        classifier_model = ollama_cfg.get("classifier_model", "qwen2.5:0.5b")
         host = ollama_cfg.get("host", "http://127.0.0.1:11434")
 
-        self._classifier = OllamaToolRouter(host, tool_model)
+        groq_api_key = os.environ.get("GROQ_API_KEY") or groq_cfg.get("api_key", "")
+        groq_model = groq_cfg.get("tool_model", "llama-3.1-8b-instant")
+
+        self._classifier = GroqToolRouter(
+            host=host, 
+            classifier_model=classifier_model, 
+            groq_api_key=groq_api_key, 
+            groq_model=groq_model
+        )
+        
         self._rules = self._build_fast_rules()
         self._warmed_up = False
 
-        logger.info(f"IntentRouter initialized: hybrid fast rules + tool model={tool_model}")
+        logger.info(f"IntentRouter initialized: hybrid fast rules + classifier={classifier_model}, groq_tool={groq_model}")
 
     def _build_fast_rules(self):
         return [
@@ -319,6 +592,46 @@ class IntentRouter:
                 data={"app": "spotify", "action": "previous"},
             ),
             KeywordRule(
+                "save_album",
+                [
+                    r"^\s*(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?\b(?:like|save|favorite)\b\s+(?:this|the)\s+album\s*[.!?]*$",
+                    r"^\s*(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?\badd\b\s+(?:this\s+|the\s+)?album\s+to\s+(?:my\s+)?(?:library|liked\s*songs?|like\s*songs?|liked|favorites)\s*[.!?]*$"
+                ],
+                Intent.SPOTIFY_LIKE,
+                tool="spotify_save_album",
+                data={"app": "spotify", "action": "save_album"},
+            ),
+            KeywordRule(
+                "remove_album",
+                [
+                    r"^\s*(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?\b(?:unlike|remove|delete)\b\s+(?:this|the)\s+album\s*[.!?]*$",
+                    r"^\s*(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?\bremove\b\s+(?:this\s+|the\s+)?album\s+from\s+(?:my\s+)?(?:library|liked\s*songs?|like\s*songs?|liked|favorites)\s*[.!?]*$"
+                ],
+                Intent.SPOTIFY_LIKE,
+                tool="spotify_remove_album",
+                data={"app": "spotify", "action": "remove_album"},
+            ),
+            KeywordRule(
+                "like_song",
+                [
+                    r"^\s*(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?\b(?:like|favorite|save)\b(?:\s+it|\s+this\s+song|\s+the\s+song|\s+this\s+track|\s+the\s+track|\s+this|\s+that)?\s*[.!?]*$",
+                    r"^\s*(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?\badd\b\s+(?:this\s+|the\s+)?(?:song\s+|track\s+|it\s+)?to\s+(?:my\s+)?(?:library|liked\s*songs?|like\s*songs?|liked|favorites)\s*[.!?]*$"
+                ],
+                Intent.SPOTIFY_LIKE,
+                tool="spotify_like",
+                data={"app": "spotify", "action": "like"},
+            ),
+            KeywordRule(
+                "unlike_song",
+                [
+                    r"^\s*(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?\b(?:unlike|dislike|remove)\b(?:\s+it|\s+this\s+song|\s+the\s+song|\s+this\s+track|\s+the\s+track|\s+this|\s+that)?\s*[.!?]*$",
+                    r"^\s*(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?\bremove\b\s+(?:this\s+|the\s+)?(?:song\s+|track\s+|it\s+)?from\s+(?:my\s+)?(?:library|liked\s*songs?|like\s*songs?|liked|favorites)\s*[.!?]*$"
+                ],
+                Intent.SPOTIFY_LIKE,
+                tool="spotify_unlike",
+                data={"app": "spotify", "action": "unlike"},
+            ),
+            KeywordRule(
                 "set_volume",
                 [r"^\s*(?:set\s+)?volume\s+(?:to\s+)?(?P<level>\d{1,3})\s*%?\s*[.!?]*$"],
                 Intent.DESKTOP_VOLUME,
@@ -344,6 +657,115 @@ class IntentRouter:
                 tool="persona_switch",
                 data={"persona": "friend"},
             ),
+            KeywordRule(
+                "browser_search_latest",
+                [
+                    r"(?:latest|recent|current)\s+.+\s+(?:news|updates|trends|developments|headlines)\s*$",
+                    r"(?:latest|recent|current)\s+.+\s+in\s+.+\s*$",
+                ],
+                Intent.BROWSER_SEARCH,
+                tool="browser_search",
+            ),
+            KeywordRule(
+                "browser_search_next",
+                [
+                    r"(?:next|upcoming)\s+.+\s+(?:match|game|fixture|concert|event|show|movie|release)\s*$",
+                    r"(?:when\s+(?:is|will|does|are))\s+.+",
+                ],
+                Intent.BROWSER_SEARCH,
+                tool="browser_search",
+            ),
+            KeywordRule(
+                "browser_search_explicit",
+                [
+                    r"^(?:search|google|look\s+up|find|research)\s+.+",
+                    r"^(?:what\s+is|who\s+is|where\s+is|what's)\s+.+\?*$",
+                    r"^(?:tell\s+me\s+about)\s+.+",
+                ],
+                Intent.BROWSER_SEARCH,
+                tool="browser_search",
+            ),
+            KeywordRule(
+                "basic_chat",
+                [
+                    r"^\s*(?:hello|hi|hey|greetings|how\s*are\s*you|who\s*are\s*you|introduce\s*yourself|what\s*is\s*your\s*name|thanks|thank\s*you|good\s*(?:morning|afternoon|evening|night)|what's\s*up)\s*[.!?]*$",
+                    r"^\s*(?:tell\s+me\s+about\s+yourself|who\s+am\s+i\s+talking\s+to|what\s+can\s+you\s+do)\s*[.!?]*$"
+                ],
+                Intent.GENERAL_CHAT,
+                tool="general_chat",
+            ),
+            # === Window Management Fast Rules ===
+            KeywordRule(
+                "focus_window",
+                [r"^\s*(?:focus|switch\s+to|open)\s+(.+?)\s*$"],
+                Intent.DESKTOP_WINDOW,
+                tool="desktop_window",
+                data={"action": "focus"},
+            ),
+            KeywordRule(
+                "minimize_window",
+                [r"^\s*minimize\s+(.+?)\s*$", r"^\s*minimize\s*$"],
+                Intent.DESKTOP_WINDOW,
+                tool="desktop_window",
+                data={"action": "minimize"},
+            ),
+            KeywordRule(
+                "maximize_window",
+                [r"^\s*maximize\s+(.+?)\s*$", r"^\s*maximize\s*$"],
+                Intent.DESKTOP_WINDOW,
+                tool="desktop_window",
+                data={"action": "maximize"},
+            ),
+            KeywordRule(
+                "restore_window",
+                [r"^\s*restore\s+(.+?)\s*$", r"^\s*restore\s*$"],
+                Intent.DESKTOP_WINDOW,
+                tool="desktop_window",
+                data={"action": "restore"},
+            ),
+            KeywordRule(
+                "close_window",
+                [r"^\s*close\s+(.+?)\s*$"],
+                Intent.DESKTOP_WINDOW,
+                tool="desktop_window",
+                data={"action": "close"},
+            ),
+            KeywordRule(
+                "list_windows",
+                [r"^\s*(?:list|show)\s+(?:windows?|open\s+windows?|running\s+apps?)\s*$", r"^\s*what(?:'s| is)\s+(?:open|running)\s*$"],
+                Intent.DESKTOP_WINDOW,
+                tool="desktop_window",
+                data={"action": "list"},
+            ),
+            KeywordRule(
+                "tile_windows",
+                [r"^\s*tile\s+(.+?)\s*$"],
+                Intent.DESKTOP_WINDOW,
+                tool="desktop_window",
+                data={"action": "tile"},
+            ),
+            # === System Telemetry Fast Rules ===
+            KeywordRule(
+                "system_stats",
+                [r"^\s*(?:system\s+stats|pc\s+stats|cpu|memory|disk\s+usage|how\s+is\s+(?:my\s+)?(?:pc|system|computer))\s*[.!?]*$"],
+                Intent.DESKTOP_SYSTEM,
+                tool="desktop_system",
+                data={"action": "stats"},
+            ),
+            KeywordRule(
+                "active_window",
+                [r"^\s*(?:what(?:'s| is)\s+(?:the\s+)?(?:active|current|foreground)\s+window|what(?:'s| is)\s+(?:on\s+top|running|open))\s*[.!?]*$"],
+                Intent.DESKTOP_SYSTEM,
+                tool="desktop_system",
+                data={"action": "active_window"},
+            ),
+            KeywordRule(
+                "app_running",
+                [r"^\s*is\s+(.+?)\s+(?:running|open)\s*\??$"],
+                Intent.DESKTOP_SYSTEM,
+                tool="desktop_system",
+                data={"action": "running"},
+            ),
         ]
 
     def classify(self, text):
@@ -367,6 +789,15 @@ class IntentRouter:
             if best_match.name == "set_volume":
                 level = max(0, min(100, int(best_match_obj.group("level"))))
                 data = {"app": "system", "action": "volume_set", "level": level}
+            elif best_match.name in ("focus_window", "minimize_window", "maximize_window", "restore_window", "close_window"):
+                target = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+                data = {"action": data.get("action"), "target": target}
+            elif best_match.name == "tile_windows":
+                apps = [a.strip() for a in best_match_obj.group(1).split(" and ")]
+                data = {"action": "tile", "targets": apps}
+            elif best_match.name == "app_running":
+                target = best_match_obj.group(1).strip()
+                data = {"action": "running", "target": target}
             result = {
                 "intent": best_match.intent.value,
                 "tool": best_match.tool or best_match.intent.value,

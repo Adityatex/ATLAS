@@ -1,5 +1,6 @@
 import os
 import re
+import threading
 import time
 import urllib.parse
 import sounddevice as sd
@@ -102,7 +103,7 @@ class TaskDispatcher:
 
             if result.requires_confirmation:
                 core.active_context = {"task": "youtube", "text": text, "data": result.data}
-                core.hud.set_pending_action(command=text, category="youtube", title="YouTube", preview=result.confirmation_prompt, target="YouTube")
+                core.hud.set_pending_action(command=text, category="youtube", title="YouTube", preview=result.user_message, target="YouTube")
                 
                 # Step 1: Just show search results while asking
                 if result.action == "search_result":
@@ -219,6 +220,15 @@ class TaskDispatcher:
                     preview=result.input_prompt or result.confirmation_prompt, 
                     target=result.target or "System"
                 )
+                if result.requires_confirmation and result.confirmation_timeout > 0:
+                    timeout = result.confirmation_timeout
+                    logger.info(f"Starting confirmation timeout: {timeout}s for action={result.action}")
+                    core._confirm_timer = threading.Timer(
+                        timeout,
+                        core.handle_hud_deny,
+                    )
+                    core._confirm_timer.daemon = True
+                    core._confirm_timer.start()
                 if not (stop_event and stop_event.is_set()): core.speaker.speak(response)
                 return
 

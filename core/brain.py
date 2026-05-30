@@ -1,7 +1,11 @@
+import os
 from collections import deque
 from pathlib import Path
 
 import yaml
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from core.logger import logger
 
@@ -144,9 +148,10 @@ class Brain:
         groq_cfg = self.config.get("groq", {})
         ollama_cfg = self.config.get("ollama", {})
 
+        groq_api_key = os.environ.get("GROQ_API_KEY") or groq_cfg.get("api_key", "")
         self.cloud_client = GroqClient(
-            api_key=groq_cfg.get("api_key", ""),
-            model=groq_cfg.get("model", "llama-3.1-8b-instant"),
+            api_key=groq_api_key,
+            model=groq_cfg.get("chat_model", "llama-3.3-70b-versatile"),
             max_history=groq_cfg.get("max_history_turns", 10),
         )
         self.local_client = OllamaBrainClient(
@@ -222,10 +227,6 @@ class Brain:
                 f"Keep it concise and conversational. Do not add information.\n\n"
                 f"Text: {text}\n\nRephrased:"
             )
-            if self.cloud_client.available:
-                return self.cloud_client.generate(
-                    "You rephrase text for speech.", prompt
-                )
             if self.local_client.available:
                 return self.local_client.generate(
                     "You rephrase text for speech.", prompt

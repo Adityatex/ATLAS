@@ -95,26 +95,6 @@ def parse_desktop_app_intent(text):
 def _parse_spotify(text):
     lower = text.lower()
 
-    spotify_triggers = [
-        r"\blike\s+this\s+(song|track)\b",
-        r"\bfavorite\s+this\s+(song|track)\b",
-        r"\bsave\s+this\s+(song|track)\b",
-        r"\badd\s+to\s+(my\s+)?library\b",
-        r"\bput\s+this\s+on\s+(my\s+)?liked\b",
-        r"\blike\b",
-        r"\bfavorite\b",
-        r"\bunlike\b",
-        r"\bremove\s+from\s+liked\b",
-        r"\bremove\s+from\s+(my\s+)?library\b",
-        r"\bunlike\s+this\b",
-        r"\bdislike\b",
-    ]
-    for pat in spotify_triggers:
-        if re.search(pat, lower):
-            if any(w in lower for w in ["unlike", "remove", "dislike"]):
-                return DesktopAppIntent("spotify", "unlike", {}, text)
-            return DesktopAppIntent("spotify", "like", {}, text)
-
     if re.search(r"\bplay\s+album\b", lower):
         m = re.search(r"\bplay\s+album\s+(.+?)(?:\s+by\s+|\s*$)", lower)
         if m:
@@ -129,11 +109,39 @@ def _parse_spotify(text):
                 data["artist"] = artist
             return DesktopAppIntent("spotify", "play_album", data, text)
 
-    if re.search(r"\bsave\s+album\b", lower):
-        m = re.search(r"\bsave\s+album\s+(.+?)(?:\s+to\s+(?:my\s+)?library\s*)?$", lower)
-        if m:
-            return DesktopAppIntent("spotify", "save_album", {"query": m.group(1).strip()}, text)
+    m = re.search(r"\b(?:save|like|favorite)\s+album\s+(.+?)(?:\s+to\s+(?:my\s+)?library\s*)?$", lower)
+    if m:
+        return DesktopAppIntent("spotify", "save_album", {"query": m.group(1).strip()}, text)
+
+    m = re.search(r"\b(?:remove|unlike|dislike)\s+album\s+(.+?)(?:\s+from\s+(?:my\s+)?library\s*)?$", lower)
+    if m:
+        return DesktopAppIntent("spotify", "remove_album", {"query": m.group(1).strip()}, text)
+
+    if re.search(r"\b(?:like|save|favorite)\s+(?:this|the)\s+album\b", lower):
         return DesktopAppIntent("spotify", "save_album", {}, text)
+    if re.search(r"\b(?:unlike|remove|dislike)\s+(?:this|the)\s+album\b", lower):
+        return DesktopAppIntent("spotify", "remove_album", {}, text)
+
+    like_song_triggers = [
+        r"^(?:please\s+)?(?:could\s+you\s+)?(like|favorite|save)(?:\s+it)?$",
+        r"\blike\s+(this|the)\s+(song|track)\b",
+        r"\bfavorite\s+(this|the)\s+(song|track)\b",
+        r"\bsave\s+(this|the)\s+(song|track)\b",
+        r"\badd\s+(?:this\s+|the\s+)?(?:song\s+|track\s+|album\s+|it\s+)?(?:or\s+album\s+)?to\s+(my\s+)?(library|liked)\b",
+    ]
+    for pat in like_song_triggers:
+        if re.search(pat, lower):
+            return DesktopAppIntent("spotify", "like", {}, text)
+
+    unlike_song_triggers = [
+        r"^(?:please\s+)?(?:could\s+you\s+)?(unlike|dislike|remove)(?:\s+it)?$",
+        r"\bunlike\s+(this|the)\s+(song|track)\b",
+        r"\bdislike\s+(this|the)\s+(song|track)\b",
+        r"\bremove\s+(this\s+|it\s+)?from\s+(my\s+)?(library|liked)\b",
+    ]
+    for pat in unlike_song_triggers:
+        if re.search(pat, lower):
+            return DesktopAppIntent("spotify", "unlike", {}, text)
 
     control_patterns = [
         (r"\bnext\s+(track|song)\b", "next"),
@@ -169,7 +177,7 @@ def _parse_spotify(text):
                     {"query": groups[0].strip(), "type": "track", "artist": groups[1].strip()},
                     text,
                 )
-            if groups[0] and groups[0].strip():
+            if len(groups) > 0 and groups[0] and groups[0].strip():
                 query = groups[0].strip()
                 return DesktopAppIntent(
                     "spotify", "play",
