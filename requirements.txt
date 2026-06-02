@@ -9,13 +9,15 @@ soundfile
 browser-use
 playwright
 requests
-ddgs
+duckduckgo-search
 chromadb
 openwakeword
 google-api-python-client
 google-auth-httplib2
 google-auth-oauthlib
-piper-tts
+soundfile
 PyGetWindow
 PyAutoGUI
 playwright-stealth
+httpx
+edge-tts

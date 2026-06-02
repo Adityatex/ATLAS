@@ -16,7 +16,7 @@ from core.tools.desktop_apps import parse_desktop_app_intent, DesktopAppIntent
 _DESKTOP_ACTIONS = {
     "focus", "minimize", "maximize", "restore", "close", "move", "tile",
     "list", "launch", "kill", "running",
-    "stats", "active_window", "displays",
+    "stats", "active_window", "displays", "set_transparency"
 }
 
 
@@ -54,6 +54,7 @@ def _make_result(ok=True, action="", app="", data=None, target="",
 class DesktopBridge:
     def __init__(self):
         self._ahk_process = None
+        self._persistent_ahk_process = None
 
     def launch_app(self, app_name):
         app_map = {
@@ -141,7 +142,31 @@ class DesktopBridge:
             logger.error(f"AHK execution error: {e}")
             return False
 
+    def start_persistent_ahk(self, script):
+        self.stop_persistent_ahk()
+        try:
+            ahk_path = self._find_ahk()
+            if not ahk_path:
+                return False
+            script_file = ROOT / "data" / "tmp" / "ahk" / "persistent_atlas.ahk"
+            script_file.parent.mkdir(parents=True, exist_ok=True)
+            script_file.write_text(script, encoding="utf-8")
+            self._persistent_ahk_process = subprocess.Popen([str(ahk_path), str(script_file)])
+            logger.info("Started persistent AHK script.")
+            return True
+        except Exception as e:
+            logger.error(f"Persistent AHK execution error: {e}")
+            return False
+
+    def stop_persistent_ahk(self):
+        if self._persistent_ahk_process and self._persistent_ahk_process.poll() is None:
+            self._persistent_ahk_process.terminate()
+            self._persistent_ahk_process.wait(timeout=3)
+            self._persistent_ahk_process = None
+            logger.info("Stopped persistent AHK script.")
+
     def _find_ahk(self):
+        local_appdata = os.environ.get("LOCALAPPDATA", "")
         candidates = [
             ROOT / "bin" / "AutoHotkey64.exe",
             ROOT / "bin" / "AutoHotkey32.exe",
@@ -150,6 +175,12 @@ class DesktopBridge:
             Path("C:/Program Files/AutoHotkey/AutoHotkey32.exe"),
             Path("C:/Program Files/AutoHotkey/v2/AutoHotkey64.exe"),
         ]
+        if local_appdata:
+            candidates.extend([
+                Path(local_appdata) / "Programs" / "AutoHotkey" / "v2" / "AutoHotkey64.exe",
+                Path(local_appdata) / "Programs" / "AutoHotkey" / "AutoHotkey64.exe",
+                Path(local_appdata) / "Programs" / "AutoHotkey" / "UX" / "AutoHotkeyUX.exe",
+            ])
         for c in candidates:
             if c.exists():
                 return c
@@ -288,9 +319,32 @@ class DesktopToolWrapper:
 
     def start_background_services(self):
         logger.info("Desktop background services started")
+        
+        # Start the global transparency hotkey
+        ahk_script = """#Requires AutoHotkey v2.0
+^!RButton::
+{
+    hwnd := WinExist("A")
+    if !hwnd
+        return
+    
+    currentTransparency := WinGetTransparent(hwnd)
+    
+    if (currentTransparency = "")
+    {
+        WinSetTransparent(220, hwnd)
+    }
+    else
+    {
+        WinSetTransparent("Off", hwnd)
+    }
+}
+"""
+        self.bridge.start_persistent_ahk(ahk_script)
 
     def stop_background_services(self):
         logger.info("Desktop background services stopped")
+        self.bridge.stop_persistent_ahk()
 
     def _log_action(self, app, action, data, success):
         entry = {
@@ -485,11 +539,12 @@ class DesktopToolWrapper:
             "stats": lambda: agent.get_system_stats(),
             "active_window": lambda: agent.get_active_window_info(),
             "displays": lambda: agent.get_displays(),
+            "set_transparency": lambda: agent.set_transparency(target, alpha=data.get("alpha", 220)),
         }
 
-        target = data.get("target", data.get("query", ""))
-        app_list = data.get("app_list", data.get("targets", [target] if target else []))
-        force = data.get("force", data.get("elevate", False))
+        target = data.get("target") or data.get("query") or ""
+        app_list = data.get("app_list") or data.get("targets") or ([target] if target else [])
+        force = data.get("force") or data.get("elevate") or False
         needs_confirmation = action in ("close", "kill", "tile") and not confirmed
 
         handler = action_map.get(action)

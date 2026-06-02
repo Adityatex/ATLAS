@@ -27,6 +27,11 @@ class Intent(Enum):
     YOUTUBE_SEARCH = "youtube_search"
     GMAIL_CHECK = "gmail_check"
     GMAIL_SEND = "gmail_send"
+    GMAIL_GET_MESSAGE = "gmail_get_message"
+    GMAIL_REPLY = "gmail_reply"
+    GMAIL_SUMMARIZE = "gmail_summarize"
+    GMAIL_BATCH_MODIFY = "gmail_batch_modify"
+    GMAIL_URGENT = "gmail_urgent"
     WHATSAPP_SEND = "whatsapp_send"
     SPOTIFY_PLAY = "spotify_play"
     SPOTIFY_LIKE = "spotify_like"
@@ -81,6 +86,11 @@ LOCAL_TOOL_INTENTS = {
     Intent.YOUTUBE_SEARCH,
     Intent.GMAIL_CHECK,
     Intent.GMAIL_SEND,
+    Intent.GMAIL_GET_MESSAGE,
+    Intent.GMAIL_REPLY,
+    Intent.GMAIL_SUMMARIZE,
+    Intent.GMAIL_BATCH_MODIFY,
+    Intent.GMAIL_URGENT,
     Intent.WHATSAPP_SEND,
     Intent.SPOTIFY_PLAY,
     Intent.SPOTIFY_LIKE,
@@ -121,7 +131,7 @@ class KeywordRule:
 
 
 class OllamaToolRouter:
-    def __init__(self, host="http://127.0.0.1:11434", tool_model="qwen2.5:3b", classifier_model="qwen2.5:0.5b"):
+    def __init__(self, host="http://127.0.0.1:11434", tool_model="liquidai/lfm2.5-1.2b-instruct", classifier_model="liquidai/lfm2.5-1.2b-instruct"):
         self.host = host.rstrip("/")
         self.tool_model = tool_model
         self.classifier_model = classifier_model
@@ -144,15 +154,15 @@ class OllamaToolRouter:
     def _classify_domain(self, text):
         text_lower = text.lower()
         
-        is_question = re.search(r'\b(suggest|recommend|what|how|who|chat|tell me)\b', text_lower)
-        is_explicit_command = re.search(r'\b(play|put on|open|launch|message|email|search)\b', text_lower)
+        is_question = re.search(r'\b(suggest|recommend|what|how|who|chat|tell me|who are you|about yourself)\b', text_lower)
+        is_explicit_command = re.search(r'\b(play|put on|open|launch|messages?|emails?|search|browser)\b', text_lower)
         
         if is_question and not is_explicit_command:
             pass # Let the LLM handle ambiguous conversational questions
         else:
             if re.search(r'\b(play|put on|spotify|youtube|songs?|music|playlists?|albums?)\b', text_lower):
                 return "media"
-            if re.search(r'\b(whatsapp|message|email|gmail)\b', text_lower):
+            if re.search(r'\b(whatsapp|messages?|emails?|gmail)\b', text_lower):
                 return "communication"
             if re.search(r'\b(open|launch|close|folder|file|system)\b', text_lower):
                 return "system"
@@ -161,15 +171,16 @@ class OllamaToolRouter:
 
         prompt = (
             "You are ATLAS's domain classifier. Categorize the user's request into exactly one of these domains:\n"
-            "1. media: Playing music, Spotify, YouTube, play/pause controls. (Use this for any request starting with 'Play' or 'Put on')\n"
+            "1. chat: General conversation, remembering facts, vision analysis, calculations, time/weather.\n"
             "2. communication: WhatsApp, email, messages.\n"
             "3. system: Desktop apps, files, folders, volume, status, workflows.\n"
             "4. web: Web browsing, factual search, opening URLs.\n"
-            "5. chat: General conversation, remembering facts, vision analysis, calculations, time/weather.\n\n"
+            "5. media: Playing music, Spotify, YouTube, play/pause controls. (Use this for any request starting with 'Play' or 'Put on')\n\n"
             "Rules:\n"
                 "- If the user asks to 'play' or 'put on' a song, video, artist, album, or playlist, MUST choose 'media'.\n"
                 "- If the user expresses a preference (like/love) AND asks to play something, the domain is STILL 'media'.\n"
-                "- Output ONLY a JSON object with the key 'domain'. Example: {\"domain\": \"media\"}\n\n"
+                "- If the user is just making conversation, asking for a joke, or asking a question that doesn't need a specific app, MUST choose 'chat'.\n"
+                "- Output ONLY a JSON object with the key 'domain'. Example: {\"domain\": \"chat\"}\n\n"
             f"User request: {text}"
         )
         try:
@@ -214,14 +225,14 @@ class OllamaToolRouter:
         if domain == "system":
             tools = [
                 "- desktop_launch: open an app. data={\"app\": app name}\n",
-                "- desktop_window: window management (focus, minimize, maximize, restore, close, move, tile, list). data={\"action\":\"focus|minimize|maximize|restore|close|move|tile|list\", \"target\": window or process name, \"layout\":\"side_by_side|left_stacked|grid\", \"display\": optional display name}\n",
+                "- desktop_window: window management (focus, minimize, maximize, restore, close, move, tile, list, set_transparency). data={\"action\":\"focus|minimize|maximize|restore|close|move|tile|list|set_transparency\", \"target\": window or process name, \"alpha\":\"220 or 255 or 'toggle'\", \"layout\":\"side_by_side|left_stacked|grid\", \"display\": optional display name}\n",
                 "- desktop_file: file/folder operation. data={\"action\":\"create_folder|delete|open_folder\", \"path\": string}\n",
                 "- desktop_workflow: workflow. data={\"workflow\": string}\n",
                 "- system_status: system/PC status. data={}\n",
                 "- desktop_system: app lifecycle and system telemetry. data={\"action\":\"launch|kill|running|stats|active_window|displays\", \"target\": process/app name, \"force\": optional bool}\n"
             ]
             rules = [
-                "- For 'focus', 'minimize', 'maximize', 'restore', 'close', 'move', or 'tile' window commands, use desktop_window.\n",
+                "- For 'focus', 'minimize', 'maximize', 'restore', 'close', 'move', 'tile', or transparency commands ('make transparent', 'toggle opacity'), use desktop_window.\n",
                 "- For 'open' or 'launch' an app by name, use desktop_launch. For 'launch' with a specific path or args, use desktop_system with action=launch.\n",
                 "- For 'kill', 'close app', 'force close', or 'quit' an application, use desktop_system with action=kill. Set force=true only if the user says 'force' or 'kill'.\n",
                 "- For 'is X running' or 'check if X is open', use desktop_system with action=running.\n",
@@ -234,10 +245,20 @@ class OllamaToolRouter:
             tools = [
                 "- whatsapp_send: WhatsApp message. data={\"action\":\"send\", \"recipient\": contact/person, \"message\": exact message body}\n",
                 "- gmail_check: check email. data={}\n",
-                "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n"
+                "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n",
+                "- gmail_get_message: read a specific email from a sender. data={\"from\": sender name}\n",
+                "- gmail_reply: reply to an email. data={\"body\": reply text}\n",
+                "- gmail_summarize: summarize unread emails. data={}\n",
+                "- gmail_batch_modify: archive, trash, or mark emails read/unread. data={\"query\": search term, \"batch_action\": \"archive|trash|mark_read|mark_unread\"}\n",
+                "- gmail_urgent: check for urgent/time-sensitive emails. data={}\n",
             ]
             rules = [
-                "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n"
+                "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
+                "- For 'read email from X', use gmail_get_message with data={\"from\": person name}.\n",
+                "- For 'reply to that email', use gmail_reply with data={\"body\": reply text}.\n",
+                "- For 'summarize my emails', use gmail_summarize.\n",
+                "- For 'archive newsletters' or 'delete spam', use gmail_batch_modify with appropriate query and batch_action.\n",
+                "- For 'anything urgent?', use gmail_urgent.\n",
             ]
         elif domain == "media":
             tools = [
@@ -319,11 +340,16 @@ class OllamaToolRouter:
                 intent = Intent.SPOTIFY_LIKE.value
                 tool = "spotify_like"
                 
+            try:
+                confidence = float(payload.get("confidence", 0.75) or 0.75)
+            except (ValueError, TypeError):
+                confidence = 0.75
+                
             return {
                 "intent": intent,
                 "tool": tool,
                 "data": data,
-                "confidence": float(payload.get("confidence", 0.75) or 0.75),
+                "confidence": confidence,
                 "clarification": bool(payload.get("clarification", False)),
                 "path": "llm_tool",
             }
@@ -354,8 +380,8 @@ class OllamaToolRouter:
 
 
 class GroqToolRouter(OllamaToolRouter):
-    def __init__(self, host="http://127.0.0.1:11434", classifier_model="qwen2.5:0.5b", groq_api_key="", groq_model="llama-3.1-8b-instant"):
-        super().__init__(host=host, tool_model=None, classifier_model=classifier_model)
+    def __init__(self, host="http://127.0.0.1:11434", classifier_model="liquidai/lfm2.5-1.2b-instruct", tool_model="liquidai/lfm2.5-1.2b-instruct", groq_api_key="", groq_model="llama-3.1-8b-instant"):
+        super().__init__(host=host, tool_model=tool_model, classifier_model=classifier_model)
         self.groq_api_key = groq_api_key
         self.groq_model = groq_model
 
@@ -377,14 +403,14 @@ class GroqToolRouter(OllamaToolRouter):
         if domain == "system":
             tools = [
                 "- desktop_launch: open an app. data={\"app\": app name}\n",
-                "- desktop_window: window management (focus, minimize, maximize, restore, close, move, tile, list). data={\"action\":\"focus|minimize|maximize|restore|close|move|tile|list\", \"target\": window or process name, \"layout\":\"side_by_side|left_stacked|grid\", \"display\": optional display name}\n",
+                "- desktop_window: window management (focus, minimize, maximize, restore, close, move, tile, list, set_transparency). data={\"action\":\"focus|minimize|maximize|restore|close|move|tile|list|set_transparency\", \"target\": window or process name, \"alpha\":\"220 or 255 or 'toggle'\", \"layout\":\"side_by_side|left_stacked|grid\", \"display\": optional display name}\n",
                 "- desktop_file: file/folder operation. data={\"action\":\"create_folder|delete|open_folder\", \"path\": string}\n",
                 "- desktop_workflow: workflow. data={\"workflow\": string}\n",
                 "- system_status: system/PC status. data={}\n",
                 "- desktop_system: app lifecycle and system telemetry. data={\"action\":\"launch|kill|running|stats|active_window|displays\", \"target\": process/app name, \"force\": optional bool}\n"
             ]
             rules = [
-                "- For 'focus', 'minimize', 'maximize', 'restore', 'close', 'move', or 'tile' window commands, use desktop_window.\n",
+                "- For 'focus', 'minimize', 'maximize', 'restore', 'close', 'move', 'tile', or transparency commands ('make transparent', 'toggle opacity'), use desktop_window.\n",
                 "- For 'open' or 'launch' an app by name, use desktop_launch. For 'launch' with a specific path or args, use desktop_system with action=launch.\n",
                 "- For 'kill', 'close app', 'force close', or 'quit' an application, use desktop_system with action=kill. Set force=true only if the user says 'force' or 'kill'.\n",
                 "- For 'is X running' or 'check if X is open', use desktop_system with action=running.\n",
@@ -397,10 +423,20 @@ class GroqToolRouter(OllamaToolRouter):
             tools = [
                 "- whatsapp_send: WhatsApp message. data={\"action\":\"send\", \"recipient\": contact/person, \"message\": exact message body}\n",
                 "- gmail_check: check email. data={}\n",
-                "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n"
+                "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n",
+                "- gmail_get_message: read a specific email from a sender. data={\"from\": sender name}\n",
+                "- gmail_reply: reply to an email. data={\"body\": reply text}\n",
+                "- gmail_summarize: summarize unread emails. data={}\n",
+                "- gmail_batch_modify: archive, trash, or mark emails read/unread. data={\"query\": search term, \"batch_action\": \"archive|trash|mark_read|mark_unread\"}\n",
+                "- gmail_urgent: check for urgent/time-sensitive emails. data={}\n",
             ]
             rules = [
-                "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n"
+                "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
+                "- For 'read email from X', use gmail_get_message with data={\"from\": person name}.\n",
+                "- For 'reply to that email', use gmail_reply with data={\"body\": reply text}.\n",
+                "- For 'summarize my emails', use gmail_summarize.\n",
+                "- For 'archive newsletters' or 'delete spam', use gmail_batch_modify with appropriate query and batch_action.\n",
+                "- For 'anything urgent?', use gmail_urgent.\n",
             ]
         elif domain == "media":
             tools = [
@@ -494,7 +530,10 @@ class GroqToolRouter(OllamaToolRouter):
             }
 
         except Exception as e:
-            logger.warning(f"Groq tool router failed: {e}")
+            logger.warning(f"Groq tool router failed: {e}. Falling back to offline tool extraction.")
+            fallback_res = super().route(text)
+            if fallback_res.get("intent") != Intent.UNKNOWN.value:
+                return fallback_res
             return {"intent": Intent.UNKNOWN.value, "confidence": 0.0, "clarification": False, "path": "error"}
 
 class IntentRouter:
@@ -509,7 +548,8 @@ class IntentRouter:
 
         ollama_cfg = self.config.get("ollama", {})
         groq_cfg = self.config.get("groq", {})
-        classifier_model = ollama_cfg.get("classifier_model", "qwen2.5:0.5b")
+        classifier_model = ollama_cfg.get("classifier_model", "liquidai/lfm2.5-1.2b-instruct")
+        tool_model = ollama_cfg.get("tool_model", "liquidai/lfm2.5-1.2b-instruct")
         host = ollama_cfg.get("host", "http://127.0.0.1:11434")
 
         groq_api_key = os.environ.get("GROQ_API_KEY") or groq_cfg.get("api_key", "")
@@ -518,6 +558,7 @@ class IntentRouter:
         self._classifier = GroqToolRouter(
             host=host, 
             classifier_model=classifier_model, 
+            tool_model=tool_model,
             groq_api_key=groq_api_key, 
             groq_model=groq_model
         )
@@ -679,8 +720,10 @@ class IntentRouter:
                 "browser_search_explicit",
                 [
                     r"^(?:search|google|look\s+up|find|research)\s+.+",
-                    r"^(?:what\s+is|who\s+is|where\s+is|what's)\s+.+\?*$",
+                    r"^(?:what\s+is|who\s+is|where\s+is|what's|what\s+are)\s+.+\?*$",
+                    r"^(?:how\s+(?:does|do|can|is|are|long|far|tall|much|many))\s+.+",
                     r"^(?:tell\s+me\s+about)\s+.+",
+                    r"^(?:explain|define)\s+.+",
                 ],
                 Intent.BROWSER_SEARCH,
                 tool="browser_search",
@@ -744,6 +787,13 @@ class IntentRouter:
                 tool="desktop_window",
                 data={"action": "tile"},
             ),
+            KeywordRule(
+                "transparency_window",
+                [r"^\s*(?:make|turn|set|toggle)\s+(?:the\s+)?(?:window\s+)?(?:transparent|transparency|opacity|opaque)\s*(?:on|off)?\s*[.!?]*$"],
+                Intent.DESKTOP_WINDOW,
+                tool="desktop_window",
+                data={"action": "set_transparency", "alpha": "toggle"},
+            ),
             # === System Telemetry Fast Rules ===
             KeywordRule(
                 "system_stats",
@@ -765,6 +815,43 @@ class IntentRouter:
                 Intent.DESKTOP_SYSTEM,
                 tool="desktop_system",
                 data={"action": "running"},
+            ),
+            # === Gmail Fast Rules ===
+            KeywordRule(
+                "gmail_check_inbox",
+                [r"^\s*(?:do\s+i\s+have\s+any\s+(?:new\s+)?(?:emails?|mail)|(?:any|new)\s+(?:emails?|mail)|check\s+(?:my\s+)?(?:inbox|emails?|mail)|(?:read|show)\s+(?:my\s+)?(?:inbox|emails?)|what'?s?\s+(?:in\s+)?(?:my\s+)?inbox)\s*[.!?]*$"],
+                Intent.GMAIL_CHECK,
+                tool="gmail_check",
+            ),
+            KeywordRule(
+                "gmail_urgent",
+                [r"^\s*(?:anything\s+urgent|is\s+there\s+anything\s+urgent|what'?s?\s+urgent|any\s+urgent\s+(?:email|mail)|triage)\s*[.!?]*$"],
+                Intent.GMAIL_URGENT,
+                tool="gmail_urgent",
+            ),
+            KeywordRule(
+                "gmail_summarize",
+                [r"^\s*summarize\s+(?:my\s+)?(?:unread\s+)?(?:emails?|inbox)\s*[.!?]*$"],
+                Intent.GMAIL_SUMMARIZE,
+                tool="gmail_summarize",
+            ),
+            KeywordRule(
+                "gmail_read_email",
+                [r"^\s*read\s+(?:me\s+)?(?:the\s+)?(?:latest|most\s+recent)?\s*email\s+from\s+(.+?)\s*[.!?]*$"],
+                Intent.GMAIL_GET_MESSAGE,
+                tool="gmail_get_message",
+            ),
+            KeywordRule(
+                "gmail_reply",
+                [r"^\s*reply\s+to\s+(?:that|this|the|an?\s+)email\s*(?:saying\s+(.+?))?\s*[.!?]*$"],
+                Intent.GMAIL_REPLY,
+                tool="gmail_reply",
+            ),
+            KeywordRule(
+                "gmail_archive",
+                [r"^\s*(?:archive|trash|delete)\s+(?:all\s+)?(.+?)\s*[.!?]*$"],
+                Intent.GMAIL_BATCH_MODIFY,
+                tool="gmail_batch_modify",
             ),
         ]
 
@@ -798,6 +885,19 @@ class IntentRouter:
             elif best_match.name == "app_running":
                 target = best_match_obj.group(1).strip()
                 data = {"action": "running", "target": target}
+            elif best_match.name == "gmail_read_email":
+                from_addr = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+                data = {"action": "get_message", "from": from_addr}
+            elif best_match.name == "gmail_reply":
+                body = best_match_obj.group(1).strip() if best_match_obj.lastindex and best_match_obj.group(1) else ""
+                data = {"action": "reply"}
+                if body:
+                    data["body"] = body
+            elif best_match.name == "gmail_archive":
+                query = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+                data = {"action": "batch_modify", "query": query, "batch_action": "archive"}
+                if "trash" in text.lower() or "delete" in text.lower():
+                    data["batch_action"] = "trash"
             result = {
                 "intent": best_match.intent.value,
                 "tool": best_match.tool or best_match.intent.value,

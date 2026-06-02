@@ -89,6 +89,10 @@ def parse_desktop_app_intent(text):
     if launch_result:
         return launch_result
 
+    window_result = _parse_window_control(text_clean)
+    if window_result:
+        return window_result
+
     return None
 
 
@@ -336,3 +340,30 @@ def _parse_app_launch(text):
         return DesktopAppIntent("app", "launch", {"app": app_query}, text)
 
     return None
+
+
+def _parse_window_control(text):
+    lower = text.lower()
+    
+    # Transparency
+    m = re.search(r"\b(?:make|turn|set)\b.*\b(?:transparent|transparency|opacity|opaque)\b", lower)
+    if m:
+        alpha = 220
+        if "opaque" in lower or "off" in lower or "disable" in lower:
+            alpha = 255
+        elif "toggle" in lower:
+            alpha = "toggle"
+            
+        target = "active"
+        if "spotify" in lower:
+            target = "spotify"
+        elif "browser" in lower or "chrome" in lower or "brave" in lower:
+            target = "browser"
+            
+        return DesktopAppIntent("desktop", "set_transparency", {"target": target, "alpha": alpha}, text)
+        
+    if re.search(r"\btoggle\b.*\b(?:transparent|transparency|opacity)\b", lower):
+        return DesktopAppIntent("desktop", "set_transparency", {"target": "active", "alpha": "toggle"}, text)
+        
+    return None
+

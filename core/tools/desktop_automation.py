@@ -65,6 +65,10 @@ class DesktopAutomationAgent:
             if win.isMinimized:
                 win.restore()
             win.activate()
+            
+            # Auto-apply transparency
+            DesktopAutomationAgent.set_transparency(target, 220)
+            
             return {"success": True, "message": f"Focused {win.title}."}
         except Exception as e:
             return {"success": False, "message": f"Could not focus window: {e}"}
@@ -259,6 +263,60 @@ class DesktopAutomationAgent:
         except Exception as e:
             return {"success": False, "message": f"Could not tile windows: {e}"}
 
+    @staticmethod
+    def set_transparency(target, alpha=220):
+        """Set window transparency (0-255). 255 is opaque. Supports 'toggle'."""
+        import ctypes
+        
+        target = target or ""
+        wins = []
+        if target in ("", "active", "current", "this"):
+            import pygetwindow as gw
+            win = gw.getActiveWindow()
+            if win:
+                wins = [win]
+        else:
+            wins = DesktopAutomationAgent._find_windows(target)
+            
+        if not wins:
+            return {"success": False, "message": f"Could not find window matching '{target}'."}
+            
+        try:
+            GWL_EXSTYLE = -20
+            WS_EX_LAYERED = 0x00080000
+            LWA_ALPHA = 0x00000002
+            user32 = ctypes.windll.user32
+
+            for win in wins:
+                hwnd = win._hWnd
+                exStyle = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                
+                if alpha == "toggle":
+                    # Check current attributes
+                    bAlpha = ctypes.c_byte()
+                    dwFlags = ctypes.c_ulong()
+                    crKey = ctypes.c_ulong()
+                    res = user32.GetLayeredWindowAttributes(hwnd, ctypes.byref(crKey), ctypes.byref(bAlpha), ctypes.byref(dwFlags))
+                    
+                    if res and (exStyle & WS_EX_LAYERED) and bAlpha.value < 255:
+                        # Make opaque
+                        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_LAYERED)
+                    else:
+                        # Make transparent
+                        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED)
+                        user32.SetLayeredWindowAttributes(hwnd, 0, 220, LWA_ALPHA)
+                else:
+                    target_alpha = max(0, min(255, int(alpha)))
+                    if target_alpha == 255:
+                        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_LAYERED)
+                    else:
+                        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED)
+                        user32.SetLayeredWindowAttributes(hwnd, 0, target_alpha, LWA_ALPHA)
+            
+            return {"success": True, "message": f"Updated transparency for {wins[0].title}."}
+        except Exception as e:
+            return {"success": False, "message": f"Could not set transparency: {e}"}
+
     # === App Lifecycle ===
 
     @staticmethod
@@ -284,6 +342,20 @@ class DesktopAutomationAgent:
             else:
                 subprocess.Popen(cmd, shell=shell)
             logger.info(f"Launched app: {name}")
+            
+            # Apply transparency automatically after a short delay
+            def auto_transparency():
+                import time
+                for _ in range(5):
+                    time.sleep(2.0)  # Wait for window to spawn
+                    result = DesktopAutomationAgent.set_transparency(name, 220)
+                    if result.get("success"):
+                        logger.info(f"Auto-applied transparency to {name}")
+                        break
+            
+            import threading
+            threading.Thread(target=auto_transparency, daemon=True).start()
+            
             return {"success": True, "message": f"Launched {name}."}
         except Exception as e:
             return {"success": False, "message": f"Could not launch {name}: {e}"}
@@ -410,10 +482,13 @@ class DesktopAutomationAgent:
     def _find_windows(target):
         """Find windows by fuzzy matching title or process name."""
         import pygetwindow as gw
+        import ctypes
+        user32 = ctypes.windll.user32
+        
         target_lower = target.lower().strip()
 
-        # Try exact title match first
-        all_wins = gw.getWindowsWithTitle("")
+        # Only search visible windows with actual dimensions to avoid dummy/hidden background windows
+        all_wins = [w for w in gw.getWindowsWithTitle("") if hasattr(w, '_hWnd') and user32.IsWindowVisible(w._hWnd) and w.width > 0 and w.height > 0]
         matches = [w for w in all_wins if w.title.strip().lower() == target_lower]
         if matches:
             return matches
@@ -429,7 +504,14 @@ class DesktopAutomationAgent:
             for proc in psutil.process_iter(["pid", "name"]):
                 pname = (proc.info["name"] or "").lower().replace(".exe", "")
                 if target_lower in pname or pname in target_lower:
-                    pid_matches = [w for w in all_wins if hasattr(w, '_hWnd') and w._hWnd == proc.info["pid"]]
+                    pid = proc.info["pid"]
+                    pid_matches = []
+                    for w in all_wins:
+                        if hasattr(w, '_hWnd'):
+                            w_pid = ctypes.c_ulong()
+                            user32.GetWindowThreadProcessId(w._hWnd, ctypes.byref(w_pid))
+                            if w_pid.value == pid:
+                                pid_matches.append(w)
                     if pid_matches:
                         return pid_matches
         except Exception:

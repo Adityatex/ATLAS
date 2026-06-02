@@ -159,11 +159,9 @@ class TaskDispatcher:
                 # Ensure it's playing (idempotent)
                 core.browser_service.play_youtube_video()
                 
-                # AUTO-PiP: Trigger PiP and minimize browser
+                # AUTO-PiP: Trigger PiP (BrowserOS stays open for viewing)
                 time.sleep(0.5)
                 core.browser_service.toggle_pip(True)
-                time.sleep(0.3)
-                core.browser_service.minimize()
                 
                 core.hud.set_browser(status="executing", target="YouTube", result=f"Playing: {result.data.get('title', 'Video')}")
                 if not (stop_event and stop_event.is_set()): core.speaker.speak(core._naturalize(response))
@@ -174,25 +172,36 @@ class TaskDispatcher:
     def process_gmail_task(core, text, stop_event=None, confirmed=False, data_override=None):
         try:
             logger.info(f"Gmail task started: text={text}, confirmed={confirmed}, data_override={data_override}")
-            if not core.browser_service.is_running: core.browser_service.start()
-            if not data_override: core.browser_service.open_gmail()
-            
+
+            action = ""
+            if data_override:
+                action = data_override.get("action", "")
+            else:
+                parsed = core.gmail._parse(text)
+                if parsed:
+                    action = parsed.get("action", "")
+
+            was_running = core.browser_service.is_running
+            if not was_running:
+                core.browser_service.start()
+                
+            for _ in range(10):
+                if core.browser_service.open_gmail():
+                    break
+                time.sleep(1.0)
+
             result = core.gmail.run_command(text, confirmed=confirmed, stop_event=stop_event, data_override=data_override)
             logger.info(
-                f"Gmail result: requires_confirmation={result.requires_confirmation}, "
+                f"Gmail result: action={result.action}, requires_confirmation={result.requires_confirmation}, "
                 f"requires_input={result.requires_input}"
             )
             if result.requires_input or result.requires_confirmation:
                 core.active_context = {"task": "gmail", "text": text, "data": result.data}
                 core.hud.set_pending_action(command=text, category="gmail", title="Gmail", preview=result.input_prompt or result.confirmation_prompt, target="Gmail")
-                
-                # Visual Typing
-                if result.requires_confirmation and result.data.get("recipient"):
-                    core.browser_service.compose_gmail_ui(result.data["recipient"], result.data.get("subject", ""), result.data.get("body", ""))
-                
+
                 if not (stop_event and stop_event.is_set()): core.speaker.speak(result.input_prompt or result.confirmation_prompt)
                 return
-            
+
             if not (stop_event and stop_event.is_set()): core.speaker.speak(core._naturalize(result.user_message))
         finally:
             TaskDispatcher.finalize_task_flow(core, stop_event)

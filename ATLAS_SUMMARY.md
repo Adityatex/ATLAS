@@ -16,21 +16,22 @@
 
 ### 1. Neural Core & Intelligence
 *   **Hybrid LLM Architecture**: 
-    *   **Cloud Logic**: Powered by **Groq (Llama-3.1-8b-instant)** for lightning-fast, complex reasoning.
-    *   **Local Processing**: **Ollama (Qwen2.5)** handles sensitive data and offline classification.
+    *   **Cloud Logic**: Powered by **Groq** (`llama-3.3-70b-versatile` for chat, `llama-3.1-8b-instant` for fast tool extraction) for lightning-fast, complex reasoning.
+    *   **Local Processing**: **liquiai -  lfm 2.5 - 1.2b** handles domain classification, sensitive data processing, and offline fallback.
 *   **Persistent Memory**: Integrated **ChromaDB** vector database allowing ATLAS to remember past conversations, user preferences, and specific details using **nomic-embed-text**.
 
 ### 2. Voice Interaction (Hands-Free)
 *   **Custom Wake Word**: "Hey Atlas" activation via a dedicated background inference engine.
 *   **Natural Speech-to-Text**: High-accuracy transcription using **Whisper**.
-*   **Neural TTS**: High-fidelity text-to-speech powered by **Kokoro (v0.19)** with native asynchronous streaming for ultra-low latency. **Piper** acts as a reliable fallback.
+*   **Neural TTS**: High-fidelity, cloud-powered text-to-speech using **Microsoft Edge TTS** (Azure Neural voices) with seamless offline fallback to local **Piper TTS** models, tuned with asynchronous streaming and silence stripping for ultra-low latency.
 *   **Voice Activity Detection (VAD)**: Intelligent silence detection for seamless conversational flow.
 
 ### 3. Desktop & Application Automation
-*   **Universal OS Control**: Deep integration via **AutoHotkey** to control Windows, manage files, and execute system commands.
+*   **Universal OS Control**: Deep integration via **AutoHotkey** and **Win32 APIs (ctypes)** to control Windows, manage files, and execute system commands.
+*   **Advanced Window Management**: Seamless window tiling (grid, side-by-side, left-stacked), resizing, moving, and dynamic window transparency controls (auto-applied glass effect on focus/launch).
 *   **Interactive Messaging**: Specialized **WhatsApp** agent capable of multi-step contact selection and message drafting.
 *   **Media Control**: Real-time **Spotify** integration and system-wide volume/media management.
-*   **Application Launcher**: Instant access to VS Code, Discord, Valorant, Brave, and other workspace tools.
+*   **Application Launcher**: Instant access to VS Code, Discord, Valorant, Brave, and other workspace tools with automatic lifecycle management (graceful close/force kill) and system telemetry monitoring.
 
 ### 4. Advanced Browser Agent
 *   **Autonomous Browsing**: Uses **browser-use** (Playwright-based) to navigate the web, perform research, fill forms, and interact with complex web apps.
@@ -64,7 +65,7 @@ ATLAS is designed as a modular, multimodal assistant that performs a wide range 
 - Google APIs (Gmail, Calendar, Drive)
 - Spotify, Discord, WhatsApp (automation agents)
 - Browser profiles and Playwright automation
-- Local speech models (Whisper, ONNX), TTS engines (Piper, espeak-ng data), and hardware telemetry
+- Local speech models (Whisper, ONNX), TTS engines (Kokoro ONNX), and hardware telemetry
 
 **Notes on Safety & Privacy**
 
@@ -73,17 +74,17 @@ ATLAS is designed as a modular, multimodal assistant that performs a wide range 
 
 ## 🎯 Intent Router
 
-ATLAS uses a layered intent router to decide what to do with each user request before the main assistant responds.
+ATLAS uses a sophisticated multi-stage intent router to intelligently direct requests with minimal latency:
 
-- **Fast keyword path**: The router checks for regex patterns first. Common requests like conversational greetings (e.g., "hello", "introduce yourself"), stopping actions, sending messages, or controlling the desktop are classified instantly, completely bypassing LLM latency.
-- **LLM fallback path**: If no keyword rule matches, the router sends the request to a local Ollama classifier with a strict prompt to determine a single intent label.
-- **Output**: The router returns an intent, a confidence score, and whether clarification is needed.
-- **Safety gate**: Dangerous actions are blocked or flagged for confirmation, while safe desktop/system actions can be passed through.
+- **Stage 0: Fast Rule Path**: The router first evaluates requests against optimized regex keyword rules. Common requests (media controls, simple window management like focus/minimize, volume adjustments, and basic chat) are matched instantly, completely bypassing LLMs for zero-latency execution.
+- **Stage 1: Local Domain Classification**: If no fast rules match, the request goes to a local Ollama model (currently `lfm2.5:1.2b-instruct`) which acts as a lightweight domain classifier. It categorizes the request into one of five domains: `media`, `communication`, `system`, `web`, or `chat`.
+- **Stage 2: Cloud Tool Extraction**: Once the domain is identified, a specialized prompt is sent to a fast Groq model (`llama-3.1-8b-instant`) to accurately extract the specific tool and structured arguments required (e.g., determining if a song request is for a track, album, or playlist).
+- **Safety Gate**: Dangerous actions are blocked or flagged for confirmation, while safe desktop/system actions can be passed through.
 
-**Model used by the intent router**
+**Models used by the intent router**
 
-- **Default classifier model**: `qwen2.5:0.5b` in Ollama, loaded from `config/settings.yaml`. This ultra-lightweight model is specifically configured to ensure sub-second routing, avoiding the heavy delays of 3B+ models.
-- **Behavior**: This model is only used when keyword rules do not already identify the task, keeping routing instant for everyday commands and intelligent for ambiguous ones.
+- **Domain Classifier (Local)**: `lfm2.5:1.2b-instruct` in Ollama, as configured in `config/settings.yaml`. Ensures fast, private pre-routing.
+- **Tool Router (Cloud)**: `llama-3.1-8b-instant` in Groq. Provides intelligent argument extraction and intent resolution within the selected domain.
 
 ## 💬 General Chat Handling
 
@@ -118,9 +119,9 @@ ATLAS stores long-term memory separately from the short conversational history s
 This section maps core tasks and subsystems in ATLAS to the primary models and local artifacts used by the project.
 
 - **LLMs (reasoning & dialog)**
-    - **Groq**: `Llama-3.1-8b-instant` — cloud-first model for high-throughput reasoning, long-form planning, and complex multi-step tasks.
-    - **Ollama**: `Qwen2.5` — local model for privacy-sensitive classification, offline reasoning, and quick local inference.
-    - **Ollama classifier**: `qwen2.5:0.5b` — used by the intent router as the default label model when keyword matching is not enough.
+    - **Groq Chat Model**: `llama-3.3-70b-versatile` — cloud-first model for conversational depth, complex multi-step reasoning, and general chat.
+    - **Groq Tool Model**: `llama-3.1-8b-instant` — ultra-fast model used specifically for structured tool extraction and argument parsing in Stage 2 routing.
+    - **Ollama Models**: `liquidai/lfm2.5-1.2b-instruct` handles local domain classification (Stage 1 routing), offline brain chat fallback, and offline fallback Stage 2 tool extraction.
 
 - **Embeddings & Memory**
     - **nomic-embed-text** — embedding model used to encode memories for vector search.
@@ -134,9 +135,8 @@ This section maps core tasks and subsystems in ATLAS to the primary models and l
     - **VAD module** — efficient voice-activity detection used to gate STT and avoid false triggers.
 
 - **Text-to-Speech (TTS)**
-    - **Kokoro** (`kokoro-v0_19.onnx`) — primary high-fidelity neural TTS. It uses an asynchronous streaming architecture to seamlessly yield audio chunks, eliminating sentence-boundary pauses and latency.
-    - **Piper** (`Ryan-Medium`) — fast fallback neural TTS.
-    - **espeak-ng** — ultimate fallback TTS engine.
+    - **Edge TTS** — Primary high-fidelity cloud neural TTS (using Microsoft Azure voices). Features native audio decoding via `soundfile`, extreme low-latency streaming, and strict baked-in silence trimming.
+    - **Piper TTS** — Robust local fallback engine used when offline, ensuring uninterrupted speech capability.
 
 - **Vision & Perception**
     - **Moondream** — visual analysis model used for screen/camera descriptions and basic object/scene recognition.

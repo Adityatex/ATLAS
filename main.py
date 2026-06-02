@@ -27,6 +27,7 @@ from core.listener import Listener
 from core.speaker import Speaker
 from core.memory import Memory
 from core.router import IntentRouter, Intent
+from core.browser.browseros_mcp import BrowserOSMCPClient
 from core.browser.browser_service import BrowserService
 from core.browser.task_orchestrator import TaskOrchestrator
 from core.tools.desktop_agent import DesktopToolWrapper
@@ -69,12 +70,19 @@ class AtlasCore:
         )
         
         self.desktop = DesktopToolWrapper(config_path)
-        self.browser_service = BrowserService(self.config, desktop_bridge=self.desktop.bridge)
+
+        browseros_cfg = self.config.get("browseros", {})
+        self.browseros_mcp = BrowserOSMCPClient(
+            mcp_url=browseros_cfg.get("mcp_url", "http://127.0.0.1:9000/mcp"),
+            executable_path=browseros_cfg.get("executable_path", ""),
+            auto_launch=browseros_cfg.get("auto_launch", True),
+        )
+        self.browser_service = BrowserService(self.config, mcp_client=self.browseros_mcp)
         self.task_orchestrator = TaskOrchestrator(self.browser_service, self.brain.cloud_client, self.brain.local_client)
         
         self.files = FilesystemAgent()
         self.whatsapp = WhatsAppAgent()
-        self.gmail = GmailAgent()
+        self.gmail = GmailAgent(llm_client=self.brain.cloud_client)
         self.youtube_agent = YouTubeAgent()
         self.fast_query = FastQueryHandler()
         self.vision = VisionAgent()
@@ -191,12 +199,33 @@ class AtlasCore:
         cleaned = (text or "").strip()
         if not cleaned: return
         logger.info(f"Input received from {source}: {cleaned}")
+        
+        normalized = re.sub(r"[^\w\s]", "", cleaned).strip().lower()
 
-        if cleaned.lower() in {"stop", "cancel", "abort", "quiet"}:
+        if normalized in {"stop", "cancel", "abort", "quiet"}:
             self._abort_current_task()
             self.speaker.speak("Stopping.")
             self.active_context = None
             self.pending_input_task = None
+            self.wake_engine.resume()
+            return
+
+        ai_on_cmds = {"turn on ai mode", "enable ai mode", "activate ai mode", "search in ai mode"}
+        ai_off_cmds = {"turn off ai mode", "disable ai mode", "deactivate ai mode"}
+        if normalized in ai_on_cmds:
+            self._toggle_ai_mode(True)
+            prev_msgs = self.memory._get_recent_context(1)
+            if prev_msgs:
+                prev_query = prev_msgs[0]
+                self.speaker.speak(f"AI search mode enabled. Re-searching for: {prev_query}")
+                self._start_task(self._process_pipeline, prev_query, source="speech")
+            else:
+                self.speaker.speak("AI search mode is now enabled.")
+                self.wake_engine.resume()
+            return
+        elif normalized in ai_off_cmds:
+            self._toggle_ai_mode(False)
+            self.speaker.speak("AI search mode is now disabled.")
             self.wake_engine.resume()
             return
 
@@ -404,14 +433,26 @@ class AtlasCore:
             TaskDispatcher.process_fast_query(self, data.get("query") or text, stop_event=stop_event)
             return True
 
+        browser_intents = {
+            Intent.YOUTUBE_PLAY.value, Intent.YOUTUBE_SEARCH.value, Intent.GMAIL_CHECK.value,
+            Intent.GMAIL_SEND.value, Intent.GMAIL_GET_MESSAGE.value, Intent.GMAIL_REPLY.value,
+            Intent.GMAIL_SUMMARIZE.value, Intent.GMAIL_BATCH_MODIFY.value, Intent.GMAIL_URGENT.value,
+            Intent.BROWSER_SEARCH.value, Intent.BROWSER_OPEN_URL.value,
+            Intent.BROWSER_EXTRACT.value,
+        }
+        if intent in browser_intents:
+            if not getattr(self, '_filler_played', False):
+                self._play_filler("query")
+                self._filler_played = True
+            if not self.browser_service.is_running:
+                self.browser_service.start()
+
         action_intents = {
             Intent.DESKTOP_VOLUME.value, Intent.SPOTIFY_PLAY.value, Intent.SPOTIFY_CONTROL.value, Intent.SPOTIFY_LIKE.value,
             Intent.WHATSAPP_SEND.value, Intent.DESKTOP_LAUNCH.value, Intent.DESKTOP_HOTKEY.value,
             Intent.DESKTOP_FILE.value, Intent.DESKTOP_WORKFLOW.value, Intent.DESKTOP_CONTROL.value,
             Intent.DESKTOP_WINDOW.value, Intent.DESKTOP_SYSTEM.value,
-            Intent.YOUTUBE_PLAY.value, Intent.YOUTUBE_SEARCH.value, Intent.GMAIL_CHECK.value,
-            Intent.GMAIL_SEND.value, Intent.BROWSER_SEARCH.value, Intent.BROWSER_OPEN_URL.value,
-            Intent.BROWSER_EXTRACT.value, Intent.VISION_SCREEN.value, Intent.VISION_CAMERA.value
+            Intent.VISION_SCREEN.value, Intent.VISION_CAMERA.value
         }
         if intent in action_intents:
             if not getattr(self, '_filler_played', False):
@@ -454,7 +495,7 @@ class AtlasCore:
             TaskDispatcher.process_youtube_task(self, text, stop_event=stop_event, data_override=payload)
             return True
 
-        if intent in (Intent.GMAIL_CHECK.value, Intent.GMAIL_SEND.value):
+        if intent in (Intent.GMAIL_CHECK.value, Intent.GMAIL_SEND.value, Intent.GMAIL_GET_MESSAGE.value, Intent.GMAIL_REPLY.value, Intent.GMAIL_SUMMARIZE.value, Intent.GMAIL_BATCH_MODIFY.value, Intent.GMAIL_URGENT.value):
             payload = dict(data)
             if intent == Intent.GMAIL_CHECK.value:
                 payload.setdefault("action", "check")
@@ -462,6 +503,18 @@ class AtlasCore:
                 payload.setdefault("action", "send")
                 if "recipient" in payload and "to" not in payload:
                     payload["to"] = payload.pop("recipient")
+            if intent == Intent.GMAIL_GET_MESSAGE.value:
+                payload.setdefault("action", "get_message")
+            if intent == Intent.GMAIL_REPLY.value:
+                payload.setdefault("action", "reply")
+                if self.active_context and self.active_context.get("data", {}).get("thread_id"):
+                    payload.setdefault("thread_id", self.active_context["data"]["thread_id"])
+            if intent == Intent.GMAIL_SUMMARIZE.value:
+                payload.setdefault("action", "summarize")
+            if intent == Intent.GMAIL_BATCH_MODIFY.value:
+                payload.setdefault("action", "batch_modify")
+            if intent == Intent.GMAIL_URGENT.value:
+                payload.setdefault("action", "urgent")
             TaskDispatcher.process_gmail_task(self, text, stop_event=stop_event, data_override=payload or None)
             return True
 
@@ -647,5 +700,28 @@ class AtlasCore:
 
     def _is_rejection(self, text):
         return re.sub(r"[^\w\s]", "", text).strip().lower() in {"no", "nope", "cancel", "stop", "dont", "abort"}
+
+    def _toggle_ai_mode(self, enabled):
+        if "browser" not in self.config:
+            self.config["browser"] = {}
+        self.config["browser"]["ai_mode"] = enabled
+        
+        config_path = "config/settings.yaml"
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                content = f.read()
+            
+            new_val = "true" if enabled else "false"
+            if re.search(r"^\s*ai_mode:\s*(true|false)", content, flags=re.MULTILINE):
+                content = re.sub(r"^\s*ai_mode:\s*(true|false)", f"  ai_mode: {new_val}", content, flags=re.MULTILINE)
+            else:
+                # Fallback if the line somehow got deleted, though it shouldn't
+                pass
+            
+            with open(config_path, "w", encoding="utf-8") as f:
+                f.write(content)
+            logger.info(f"AI search mode toggled to {enabled}")
+        except Exception as e:
+            logger.error(f"Failed to save AI mode to settings: {e}")
 
 if __name__ == "__main__": AtlasCore().start()

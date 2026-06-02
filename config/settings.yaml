@@ -7,13 +7,14 @@ stt:
     exe_path: "bin/whisper.cpp/Release/whisper-cli.exe"
 
 tts:
-  volume: 0.8
+  volume: 0.35
+  max_peak: 0.65
   rate: 1.0
   piper:
     model_path: "models/piper/en_US-ryan-medium.onnx"
     butler_model_path: "models/piper/en_US-hfc_male-medium.onnx"
-  espeak_exe: "bin/piper/espeak-ng.exe"
-  espeak_data: "bin/piper/espeak-ng-data"
+    exe_path: "bin/piper/piper.exe"
+    espeak_data: "bin/piper/espeak-ng-data"
 
 wake_word:
   chime_path: "data/audio/chime.wav"
@@ -73,9 +74,9 @@ groq:
 
 ollama:
   host: "http://127.0.0.1:11434"
-  brain_model: "qwen2.5:3b"
-  tool_model: "qwen2.5:3b"
-  classifier_model: "qwen2.5:0.5b"
+  brain_model: "liquidai/lfm2.5-1.2b-instruct"
+  tool_model: "liquidai/lfm2.5-1.2b-instruct"
+  classifier_model: "liquidai/lfm2.5-1.2b-instruct"
   embedding_model: "nomic-embed-text"
 
 
@@ -88,15 +89,17 @@ spotify:
   client_secret: ""
   refresh_token: ""
 
+browseros:
+  enabled: true
+  mcp_url: "http://127.0.0.1:9000/mcp"
+  executable_path: "C:\\Users\\ACER\\AppData\\Local\\Chromium\\Application\\chrome.exe"
+  auto_launch: true
+
 browser:
-  headless: false
-  executable_path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
-  source_profile_path: "C:\\Users\\ACER\\AppData\\Local\\Google\\Chrome\\User Data"
-  source_profile_name: "Profile 2"
-  copied_profile_dir: "C:\\Users\\ACER\\.atlas\\chrome-profile"
+  headless: true
+  executable_path: ""
   search_engine: "google"
-  auto_manage: true
-  restart_interval_min: 45
+  ai_mode: false
 
 persona:
   default: "butler"

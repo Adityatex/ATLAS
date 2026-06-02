@@ -131,66 +131,56 @@ class TaskOrchestrator:
 
         time.sleep(3)
 
-        ai_overview = self._browser.extract_ai_overview()
-        if ai_overview and len(ai_overview) > 40:
-            snippet = ai_overview[:600].strip()
-            logger.info(f"AI Overview found ({len(ai_overview)} chars)")
+        ai_overview = self._browser.get_google_ai_overview()
+        if ai_overview:
+            logger.info(f"Using Google AI Overview for search summary ({len(ai_overview)} chars)")
+            summary = self._llm_summarize(
+                ai_overview,
+                query,
+                context_label="Google AI Overview",
+                max_chars=1800,
+            )
             return {
                 "ok": True,
-                "text": snippet,
+                "text": summary or ai_overview[:700],
                 "source": "google_ai_overview",
             }
 
-        results = self._browser.extract_search_results(max_results=5)
-        if results:
-            snippets = [
-                f"{r['title']}: {r['snippet'][:200]}"
-                for r in results if r.get('snippet')
-            ]
-            if snippets:
-                combined = "\n".join(snippets[:3])
-                summary = self._llm_summarize(combined, query)
-                return {
-                    "ok": True,
-                    "text": summary or snippets[0][:800],
-                    "sources": [r['url'] for r in results],
-                    "source": "google_results",
-                }
-
+        logger.info("Google AI Overview not found; falling back to full search page text")
         text = self._browser.get_page_text()
         if text and len(text) > 100:
-            lines = [
-                l.strip() for l in text.split("\n")
-                if l.strip() and len(l.strip()) > 50
-            ]
-            if lines:
-                summary = self._llm_summarize("\n".join(lines[:5]), query)
-                return {
-                    "ok": True,
-                    "text": summary or lines[0][:800],
-                    "source": "google_text_fallback",
-                }
+            summary = self._llm_summarize(
+                text,
+                query,
+                context_label="Google search results page",
+                max_chars=5000,
+            )
+            return {
+                "ok": True,
+                "text": summary or text[:500],
+                "source": "google_snapshot",
+            }
 
         return None
 
     def _search_duckduckgo(self, query, max_results=5):
         try:
-            from duckduckgo_search import DDGS
+            from ddgs import DDGS
             results = list(DDGS().text(query, max_results=max_results))
             if results:
                 return [
                     f"{r.get('title', '')}: {r.get('href', '')} - {r.get('body', '')[:200]}"
                     for r in results
                 ]
-            return self._search_via_playwright(query)
+            return self._search_via_browser(query)
         except ImportError:
-            logger.warning("duckduckgo_search not installed, using playwright fallback")
-            return self._search_via_playwright(query)
+            logger.warning("duckduckgo_search not installed, using browser fallback")
+            return self._search_via_browser(query)
         except Exception as e:
             logger.warning(f"DuckDuckGo search failed: {e}")
-            return self._search_via_playwright(query)
+            return self._search_via_browser(query)
 
-    def _search_via_playwright(self, query):
+    def _search_via_browser(self, query):
         if not self._browser.is_running:
             self._browser.start()
             time.sleep(1)
@@ -204,18 +194,18 @@ class TaskOrchestrator:
                 return lines[:5]
             return []
         except Exception as e:
-            logger.error(f"Playwright search failed: {e}")
+            logger.error(f"Browser search failed: {e}")
             return []
 
-    def _llm_summarize(self, text, query):
-        text_preview = text[:2000].strip()
+    def _llm_summarize(self, text, query, context_label="Search results", max_chars=2000):
+        text_preview = text[:max_chars].strip()
 
         if self._cloud and self._cloud.available:
             try:
                 prompt = (
                     f"User asked: {query}\n\n"
-                    f"Search results:\n{text_preview}\n\n"
-                    f"Provide a concise 4-5 line summary answering the user's question. "
+                    f"{context_label}:\n{text_preview}\n\n"
+                    f"Provide a very concise 2-3 line summary answering the user's question. "
                     f"Use natural speech, not bullet points."
                 )
                 return self._cloud.generate(
@@ -228,7 +218,7 @@ class TaskOrchestrator:
         if self._local and self._local.available:
             try:
                 prompt = (
-                    f"Summarize these search results concisely in 4-5 lines:\n\n"
+                    f"Summarize these search results concisely in 2-3 lines:\n\n"
                     f"{text_preview}"
                 )
                 return self._local.generate("You summarize text briefly.", prompt)

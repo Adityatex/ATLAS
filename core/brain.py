@@ -114,6 +114,13 @@ class OllamaBrainClient:
             })
         for entry in list(self._history):
             messages.append(entry)
+            
+        if self._history:
+            messages.append({
+                "role": "system",
+                "content": f"CRITICAL REMINDER OF YOUR PERSONA:\n{system_prompt}"
+            })
+            
         messages.append({"role": "user", "content": user_message})
 
         r = requests.post(
@@ -156,7 +163,7 @@ class Brain:
         )
         self.local_client = OllamaBrainClient(
             host=ollama_cfg.get("host", "http://127.0.0.1:11434"),
-            model=ollama_cfg.get("brain_model", "qwen2.5"),
+            model=ollama_cfg.get("brain_model", "liquidai/lfm2.5-1.2b-instruct"),
         )
 
         self._system_prompt = SYSTEM_PROMPT
@@ -224,7 +231,7 @@ class Brain:
         try:
             prompt = (
                 f"Rephrase the following text to sound natural when spoken aloud. "
-                f"Keep it concise and conversational. Do not add information.\n\n"
+                f"Keep it very concise and conversational (maximum 2-3 lines). Do not add information.\n\n"
                 f"Text: {text}\n\nRephrased:"
             )
             if self.local_client.available:
