@@ -39,6 +39,7 @@ from core.tools.vision_agent import VisionAgent
 from core.tools.filesystem_agent import FilesystemAgent
 from core.tools.whatsapp_agent import WhatsAppAgent
 from core.tools.gmail_agent import GmailAgent
+from core.tools.calendar_agent import CalendarAgent
 from core.tools.youtube_agent import YouTubeAgent
 from core.wake_word import WakeWordEngine
 from core.vad import VadDetector
@@ -83,6 +84,7 @@ class AtlasCore:
         self.files = FilesystemAgent()
         self.whatsapp = WhatsAppAgent()
         self.gmail = GmailAgent(llm_client=self.brain.cloud_client)
+        self.calendar = CalendarAgent(llm_client=self.brain.cloud_client)
         self.youtube_agent = YouTubeAgent()
         self.fast_query = FastQueryHandler()
         self.vision = VisionAgent()
@@ -248,6 +250,9 @@ class AtlasCore:
             elif task_type == "gmail":
                 logger.info(f"Routing Gmail follow-up: '{cleaned}'")
                 self._start_task(self._process_gmail_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
+            elif task_type == "calendar":
+                logger.info(f"Routing Calendar follow-up: '{cleaned}'")
+                self._start_task(self._process_calendar_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
             elif task_type == "desktop":
                 self._start_task(self._process_desktop_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
             return
@@ -518,6 +523,21 @@ class AtlasCore:
             TaskDispatcher.process_gmail_task(self, text, stop_event=stop_event, data_override=payload or None)
             return True
 
+        if intent in (Intent.CALENDAR_LIST.value, Intent.CALENDAR_CREATE.value, Intent.CALENDAR_FREEBUSY.value, Intent.CALENDAR_DELETE.value, Intent.CALENDAR_UPDATE.value):
+            payload = dict(data)
+            if intent == Intent.CALENDAR_LIST.value:
+                payload.setdefault("action", "list_events")
+            if intent == Intent.CALENDAR_CREATE.value:
+                payload.setdefault("action", "create_event")
+            if intent == Intent.CALENDAR_FREEBUSY.value:
+                payload.setdefault("action", "freebusy")
+            if intent == Intent.CALENDAR_DELETE.value:
+                payload.setdefault("action", "delete_event")
+            if intent == Intent.CALENDAR_UPDATE.value:
+                payload.setdefault("action", "update_event")
+            TaskDispatcher.process_calendar_task(self, text, stop_event=stop_event, data_override=payload or None)
+            return True
+
         if intent in (Intent.BROWSER_SEARCH.value, Intent.BROWSER_OPEN_URL.value, Intent.BROWSER_EXTRACT.value):
             TaskDispatcher.process_browser_task(self, data.get("query") or data.get("url") or text, stop_event=stop_event)
             return True
@@ -622,6 +642,9 @@ class AtlasCore:
 
     def _process_gmail_task(self, text, stop_event=None, confirmed=False, data_override=None):
         TaskDispatcher.process_gmail_task(self, text, stop_event, confirmed, data_override)
+
+    def _process_calendar_task(self, text, stop_event=None, confirmed=False, data_override=None):
+        TaskDispatcher.process_calendar_task(self, text, stop_event, confirmed, data_override)
 
     def _process_desktop_task(self, text, stop_event=None, confirmed=False, data_override=None):
         TaskDispatcher.process_desktop_task(self, text, stop_event, confirmed, data_override)

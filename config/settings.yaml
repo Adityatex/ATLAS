@@ -99,7 +99,7 @@ browser:
   headless: true
   executable_path: ""
   search_engine: "google"
-  ai_mode: false
+  ai_mode: true
 
 persona:
   default: "butler"

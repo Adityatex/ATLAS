@@ -32,6 +32,11 @@ class Intent(Enum):
     GMAIL_SUMMARIZE = "gmail_summarize"
     GMAIL_BATCH_MODIFY = "gmail_batch_modify"
     GMAIL_URGENT = "gmail_urgent"
+    CALENDAR_LIST = "calendar_list"
+    CALENDAR_CREATE = "calendar_create"
+    CALENDAR_FREEBUSY = "calendar_freebusy"
+    CALENDAR_DELETE = "calendar_delete"
+    CALENDAR_UPDATE = "calendar_update"
     WHATSAPP_SEND = "whatsapp_send"
     SPOTIFY_PLAY = "spotify_play"
     SPOTIFY_LIKE = "spotify_like"
@@ -91,6 +96,11 @@ LOCAL_TOOL_INTENTS = {
     Intent.GMAIL_SUMMARIZE,
     Intent.GMAIL_BATCH_MODIFY,
     Intent.GMAIL_URGENT,
+    Intent.CALENDAR_LIST,
+    Intent.CALENDAR_CREATE,
+    Intent.CALENDAR_FREEBUSY,
+    Intent.CALENDAR_DELETE,
+    Intent.CALENDAR_UPDATE,
     Intent.WHATSAPP_SEND,
     Intent.SPOTIFY_PLAY,
     Intent.SPOTIFY_LIKE,
@@ -251,6 +261,11 @@ class OllamaToolRouter:
                 "- gmail_summarize: summarize unread emails. data={}\n",
                 "- gmail_batch_modify: archive, trash, or mark emails read/unread. data={\"query\": search term, \"batch_action\": \"archive|trash|mark_read|mark_unread\"}\n",
                 "- gmail_urgent: check for urgent/time-sensitive emails. data={}\n",
+                "- calendar_list: list calendar events. data={\"period\": \"today|tomorrow|week|morning|afternoon|evening\"}\n",
+                "- calendar_create: create a calendar event. data={\"summary\": string, \"date\": string, \"time\": string, \"duration_minutes\": int, \"attendees\": [string], \"recurrence\": [string]}\n",
+                "- calendar_freebusy: find a free time slot. data={\"period\": \"afternoon|morning|evening|today|tomorrow\", \"duration_minutes\": int}\n",
+                "- calendar_delete: cancel/delete an event. data={\"query\": event name or keyword}\n",
+                "- calendar_update: move/reschedule an event. data={\"query\": event name, \"new_time\": string, \"new_date\": optional string}\n",
             ]
             rules = [
                 "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
@@ -259,6 +274,11 @@ class OllamaToolRouter:
                 "- For 'summarize my emails', use gmail_summarize.\n",
                 "- For 'archive newsletters' or 'delete spam', use gmail_batch_modify with appropriate query and batch_action.\n",
                 "- For 'anything urgent?', use gmail_urgent.\n",
+                "- For 'what's on my calendar today/tomorrow/this week', use calendar_list with appropriate period.\n",
+                "- For 'schedule a meeting/event/call', use calendar_create. Extract the event title, date/time, duration, and optional attendees.\n",
+                "- For 'find me a free slot', use calendar_freebusy. Extract the period and optional duration.\n",
+                "- For 'cancel my <event>', use calendar_delete with query set to the event name.\n",
+                "- For 'move/reschedule my <event> to <time>', use calendar_update with query and new_time.\n",
             ]
         elif domain == "media":
             tools = [
@@ -429,6 +449,11 @@ class GroqToolRouter(OllamaToolRouter):
                 "- gmail_summarize: summarize unread emails. data={}\n",
                 "- gmail_batch_modify: archive, trash, or mark emails read/unread. data={\"query\": search term, \"batch_action\": \"archive|trash|mark_read|mark_unread\"}\n",
                 "- gmail_urgent: check for urgent/time-sensitive emails. data={}\n",
+                "- calendar_list: list calendar events. data={\"period\": \"today|tomorrow|week|morning|afternoon|evening\"}\n",
+                "- calendar_create: create a calendar event. data={\"summary\": string, \"date\": string, \"time\": string, \"duration_minutes\": int, \"attendees\": [string], \"recurrence\": [string]}\n",
+                "- calendar_freebusy: find a free time slot. data={\"period\": \"afternoon|morning|evening|today|tomorrow\", \"duration_minutes\": int}\n",
+                "- calendar_delete: cancel/delete an event. data={\"query\": event name or keyword}\n",
+                "- calendar_update: move/reschedule an event. data={\"query\": event name, \"new_time\": string, \"new_date\": optional string}\n",
             ]
             rules = [
                 "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
@@ -437,6 +462,11 @@ class GroqToolRouter(OllamaToolRouter):
                 "- For 'summarize my emails', use gmail_summarize.\n",
                 "- For 'archive newsletters' or 'delete spam', use gmail_batch_modify with appropriate query and batch_action.\n",
                 "- For 'anything urgent?', use gmail_urgent.\n",
+                "- For 'what's on my calendar today/tomorrow/this week', use calendar_list with appropriate period.\n",
+                "- For 'schedule a meeting/event/call', use calendar_create. Extract the event title, date/time, duration, and optional attendees.\n",
+                "- For 'find me a free slot', use calendar_freebusy. Extract the period and optional duration.\n",
+                "- For 'cancel my <event>', use calendar_delete with query set to the event name.\n",
+                "- For 'move/reschedule my <event> to <time>', use calendar_update with query and new_time.\n",
             ]
         elif domain == "media":
             tools = [
@@ -699,6 +729,16 @@ class IntentRouter:
                 data={"persona": "friend"},
             ),
             KeywordRule(
+                "calendar_list_fast",
+                [
+                    r"^\s*(?:what's|what\s+is)\s+on\s+(?:my\s+)?calendar(?:\s+today|\s+tomorrow|\s+this\s+week)?\s*\?*$",
+                    r"^\s*(?:do\s+i\s+have\s+anything\s+on\s+my\s+calendar|check\s+my\s+calendar)\s*[.!?]*$",
+                    r"^\s*(?:show|read)\s+(?:me\s+)?(?:my\s+)?calendar\s*[.!?]*$",
+                ],
+                Intent.CALENDAR_LIST,
+                tool="calendar_list",
+            ),
+            KeywordRule(
                 "browser_search_latest",
                 [
                     r"(?:latest|recent|current)\s+.+\s+(?:news|updates|trends|developments|headlines)\s*$",
@@ -853,6 +893,60 @@ class IntentRouter:
                 Intent.GMAIL_BATCH_MODIFY,
                 tool="gmail_batch_modify",
             ),
+            # === Calendar Fast Rules ===
+            KeywordRule(
+                "calendar_today",
+                [
+                    r"^\s*(?:what(?:'s| is)\s+on|what\s+do\s+i\s+have|show|list)\s+(?:my\s+)?(?:calendar|schedule)\s+(?:today|for\s+today)\s*[.!?]*$",
+                    r"^\s*(?:what|any)\s+(?:meetings|events|appointments)\s+(?:do\s+i\s+have\s+)?today\s*[.!?]*$",
+                ],
+                Intent.CALENDAR_LIST,
+                tool="calendar_list",
+                data={"action": "list_events", "period": "today"},
+            ),
+            KeywordRule(
+                "calendar_tomorrow",
+                [
+                    r"^\s*(?:what(?:'s| is)\s+on|what\s+do\s+i\s+have|show|list)\s+(?:my\s+)?(?:calendar|schedule)\s+(?:tomorrow|for\s+tomorrow)\s*[.!?]*$",
+                    r"^\s*(?:what|any)\s+(?:meetings|events|appointments)\s+(?:do\s+i\s+have\s+)?tomorrow\s*[.!?]*$",
+                ],
+                Intent.CALENDAR_LIST,
+                tool="calendar_list",
+                data={"action": "list_events", "period": "tomorrow"},
+            ),
+            KeywordRule(
+                "calendar_this_week",
+                [r"^\s*(?:what(?:'s| is)\s+on|what\s+do\s+i\s+have|show|list)\s+(?:my\s+)?(?:calendar|schedule)\s+(?:this\s+week|for\s+the\s+week)\s*[.!?]*$"],
+                Intent.CALENDAR_LIST,
+                tool="calendar_list",
+                data={"action": "list_events", "period": "week"},
+            ),
+            KeywordRule(
+                "calendar_free_slot",
+                [r"^\s*(?:find|show|check)\s+(?:me\s+)?(?:a\s+|an?\s+)?free\s+(?:slot|time|hour|period|window)\s*[.!?]*$"],
+                Intent.CALENDAR_FREEBUSY,
+                tool="calendar_freebusy",
+                data={"action": "freebusy", "period": "afternoon", "duration_minutes": 60},
+            ),
+            KeywordRule(
+                "calendar_cancel",
+                [r"^\s*(?:cancel|delete|remove|kill)\s+(?:my\s+|the\s+)?(.+?(?:meeting|event|call|appointment|standup|sync))\s*[.!?]*$"],
+                Intent.CALENDAR_DELETE,
+                tool="calendar_delete",
+            ),
+            KeywordRule(
+                "calendar_create",
+                [r"^\s*(?:schedule|create|set\s+up|book|plan|add|block)\s+.+(?:meeting|event|call|appointment|sync|standup|focus)\s*[.!?]*$"],
+                Intent.CALENDAR_CREATE,
+                tool="calendar_create",
+                data={"action": "create_event"},
+            ),
+            KeywordRule(
+                "calendar_set_reminder",
+                [r"^\s*(?:remind|alert|notify)\s+me\s+(\d+)\s*(?:minute|min|minutes)s?\s+before\s+(?:my\s+)?(?:next\s+)?(?:meeting|event|call|appointment)\s*[.!?]*$"],
+                Intent.CALENDAR_UPDATE,
+                tool="calendar_update",
+            ),
         ]
 
     def classify(self, text):
@@ -898,6 +992,12 @@ class IntentRouter:
                 data = {"action": "batch_modify", "query": query, "batch_action": "archive"}
                 if "trash" in text.lower() or "delete" in text.lower():
                     data["batch_action"] = "trash"
+            elif best_match.name == "calendar_cancel":
+                query = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+                data = {"action": "delete_event", "query": query}
+            elif best_match.name == "calendar_set_reminder":
+                minutes = int(best_match_obj.group(1)) if best_match_obj.lastindex else 15
+                data = {"action": "set_reminder", "minutes_before": minutes}
             result = {
                 "intent": best_match.intent.value,
                 "tool": best_match.tool or best_match.intent.value,

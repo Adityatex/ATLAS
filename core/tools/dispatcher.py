@@ -45,6 +45,9 @@ class TaskDispatcher:
             elif tool_name == "gmail_agent" or ("gmail" in original_text.lower() or "email" in original_text.lower()):
                 TaskDispatcher.process_gmail_task(core, original_text, stop_event=stop_event)
 
+            elif tool_name == "calendar_agent" or ("calendar" in original_text.lower() or "schedule" in original_text.lower()):
+                TaskDispatcher.process_calendar_task(core, original_text, stop_event=stop_event)
+
             elif tool_name == "browser_search" or any(w in original_text.lower() for w in ["search", "what is", "who is", "meaning of"]):
                 TaskDispatcher.process_browser_task(core, original_text, stop_event=stop_event)
 
@@ -203,6 +206,34 @@ class TaskDispatcher:
                 return
 
             if not (stop_event and stop_event.is_set()): core.speaker.speak(core._naturalize(result.user_message))
+        finally:
+            TaskDispatcher.finalize_task_flow(core, stop_event)
+
+    @staticmethod
+    def process_calendar_task(core, text, stop_event=None, confirmed=False, data_override=None):
+        try:
+            logger.info(f"Calendar task started: text={text}, confirmed={confirmed}, data_override={data_override}")
+
+            result = core.calendar.run_command(text, confirmed=confirmed, stop_event=stop_event, data_override=data_override)
+            logger.info(
+                f"Calendar result: action={result.action}, requires_confirmation={result.requires_confirmation}, "
+                f"requires_input={result.requires_input}"
+            )
+            if result.requires_input or result.requires_confirmation:
+                core.active_context = {"task": "calendar", "text": text, "data": result.data}
+                core.hud.set_pending_action(
+                    command=text,
+                    category="calendar",
+                    title="Calendar",
+                    preview=result.input_prompt or result.confirmation_prompt,
+                    target="Calendar",
+                )
+                if not (stop_event and stop_event.is_set()):
+                    core.speaker.speak(result.input_prompt or result.confirmation_prompt)
+                return
+
+            if not (stop_event and stop_event.is_set()):
+                core.speaker.speak(core._naturalize(result.user_message))
         finally:
             TaskDispatcher.finalize_task_flow(core, stop_event)
 
