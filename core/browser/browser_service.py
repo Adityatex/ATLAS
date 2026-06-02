@@ -145,6 +145,9 @@ class BrowserService:
     def open_gmail(self):
         return self._mcp.navigate("https://mail.google.com/mail/u/0/#inbox")
 
+    def open_calendar(self):
+        return self._mcp.navigate("https://calendar.google.com/calendar/u/0/r")
+
     def play_youtube_video(self):
         result = self._mcp.evaluate(
             "document.querySelector('video')?.play(); true;"

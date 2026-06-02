@@ -172,7 +172,7 @@ class OllamaToolRouter:
         else:
             if re.search(r'\b(play|put on|spotify|youtube|songs?|music|playlists?|albums?)\b', text_lower):
                 return "media"
-            if re.search(r'\b(whatsapp|messages?|emails?|gmail)\b', text_lower):
+            if re.search(r'\b(whatsapp|messages?|emails?|gmail|calendar|schedule|meeting|reminder)\b', text_lower):
                 return "communication"
             if re.search(r'\b(open|launch|close|folder|file|system)\b', text_lower):
                 return "system"
@@ -182,7 +182,7 @@ class OllamaToolRouter:
         prompt = (
             "You are ATLAS's domain classifier. Categorize the user's request into exactly one of these domains:\n"
             "1. chat: General conversation, remembering facts, vision analysis, calculations, time/weather.\n"
-            "2. communication: WhatsApp, email, messages.\n"
+            "2. communication: WhatsApp, email, messages, calendar, scheduling, meetings, reminders.\n"
             "3. system: Desktop apps, files, folders, volume, status, workflows.\n"
             "4. web: Web browsing, factual search, opening URLs.\n"
             "5. media: Playing music, Spotify, YouTube, play/pause controls. (Use this for any request starting with 'Play' or 'Put on')\n\n"
@@ -275,7 +275,7 @@ class OllamaToolRouter:
                 "- For 'archive newsletters' or 'delete spam', use gmail_batch_modify with appropriate query and batch_action.\n",
                 "- For 'anything urgent?', use gmail_urgent.\n",
                 "- For 'what's on my calendar today/tomorrow/this week', use calendar_list with appropriate period.\n",
-                "- For 'schedule a meeting/event/call', use calendar_create. Extract the event title, date/time, duration, and optional attendees.\n",
+                "- For 'schedule a meeting/event/call/reminder', use calendar_create. Extract the event title, date/time, duration, and optional attendees.\n",
                 "- For 'find me a free slot', use calendar_freebusy. Extract the period and optional duration.\n",
                 "- For 'cancel my <event>', use calendar_delete with query set to the event name.\n",
                 "- For 'move/reschedule my <event> to <time>', use calendar_update with query and new_time.\n",
@@ -463,7 +463,7 @@ class GroqToolRouter(OllamaToolRouter):
                 "- For 'archive newsletters' or 'delete spam', use gmail_batch_modify with appropriate query and batch_action.\n",
                 "- For 'anything urgent?', use gmail_urgent.\n",
                 "- For 'what's on my calendar today/tomorrow/this week', use calendar_list with appropriate period.\n",
-                "- For 'schedule a meeting/event/call', use calendar_create. Extract the event title, date/time, duration, and optional attendees.\n",
+                "- For 'schedule a meeting/event/call/reminder', use calendar_create. Extract the event title, date/time, duration, and optional attendees.\n",
                 "- For 'find me a free slot', use calendar_freebusy. Extract the period and optional duration.\n",
                 "- For 'cancel my <event>', use calendar_delete with query set to the event name.\n",
                 "- For 'move/reschedule my <event> to <time>', use calendar_update with query and new_time.\n",

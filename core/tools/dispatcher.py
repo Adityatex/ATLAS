@@ -214,6 +214,15 @@ class TaskDispatcher:
         try:
             logger.info(f"Calendar task started: text={text}, confirmed={confirmed}, data_override={data_override}")
 
+            was_running = core.browser_service.is_running
+            if not was_running:
+                core.browser_service.start()
+                
+            for _ in range(10):
+                if core.browser_service.open_calendar():
+                    break
+                time.sleep(1.0)
+
             result = core.calendar.run_command(text, confirmed=confirmed, stop_event=stop_event, data_override=data_override)
             logger.info(
                 f"Calendar result: action={result.action}, requires_confirmation={result.requires_confirmation}, "
