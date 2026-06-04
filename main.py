@@ -40,6 +40,7 @@ from core.tools.filesystem_agent import FilesystemAgent
 from core.tools.whatsapp_agent import WhatsAppAgent
 from core.tools.gmail_agent import GmailAgent
 from core.tools.calendar_agent import CalendarAgent
+from core.tools.tasks_agent import TasksAgent
 from core.tools.youtube_agent import YouTubeAgent
 from core.wake_word import WakeWordEngine
 from core.vad import VadDetector
@@ -85,6 +86,7 @@ class AtlasCore:
         self.whatsapp = WhatsAppAgent()
         self.gmail = GmailAgent(llm_client=self.brain.cloud_client)
         self.calendar = CalendarAgent(llm_client=self.brain.cloud_client)
+        self.tasks = TasksAgent(llm_client=self.brain.cloud_client)
         self.youtube_agent = YouTubeAgent()
         self.fast_query = FastQueryHandler()
         self.vision = VisionAgent()
@@ -253,6 +255,9 @@ class AtlasCore:
             elif task_type == "calendar":
                 logger.info(f"Routing Calendar follow-up: '{cleaned}'")
                 self._start_task(self._process_calendar_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
+            elif task_type == "tasks":
+                logger.info(f"Routing Tasks follow-up: '{cleaned}'")
+                self._start_task(self._process_tasks_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
             elif task_type == "desktop":
                 self._start_task(self._process_desktop_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
             return
@@ -538,6 +543,21 @@ class AtlasCore:
             TaskDispatcher.process_calendar_task(self, text, stop_event=stop_event, data_override=payload or None)
             return True
 
+        if intent in (Intent.TASKS_CREATE.value, Intent.TASKS_LIST.value, Intent.TASKS_COMPLETE.value, Intent.TASKS_DELETE.value, Intent.TASKS_MOVE.value):
+            payload = dict(data)
+            if intent == Intent.TASKS_CREATE.value:
+                payload.setdefault("action", "create_task")
+            if intent == Intent.TASKS_LIST.value:
+                payload.setdefault("action", "list_tasks")
+            if intent == Intent.TASKS_COMPLETE.value:
+                payload.setdefault("action", "complete_task")
+            if intent == Intent.TASKS_DELETE.value:
+                payload.setdefault("action", "delete_task")
+            if intent == Intent.TASKS_MOVE.value:
+                payload.setdefault("action", "move_task")
+            TaskDispatcher.process_tasks_task(self, text, stop_event=stop_event, data_override=payload or None)
+            return True
+
         if intent in (Intent.BROWSER_SEARCH.value, Intent.BROWSER_OPEN_URL.value, Intent.BROWSER_EXTRACT.value):
             TaskDispatcher.process_browser_task(self, data.get("query") or data.get("url") or text, stop_event=stop_event)
             return True
@@ -645,6 +665,9 @@ class AtlasCore:
 
     def _process_calendar_task(self, text, stop_event=None, confirmed=False, data_override=None):
         TaskDispatcher.process_calendar_task(self, text, stop_event, confirmed, data_override)
+
+    def _process_tasks_task(self, text, stop_event=None, confirmed=False, data_override=None):
+        TaskDispatcher.process_tasks_task(self, text, stop_event, confirmed, data_override)
 
     def _process_desktop_task(self, text, stop_event=None, confirmed=False, data_override=None):
         TaskDispatcher.process_desktop_task(self, text, stop_event, confirmed, data_override)

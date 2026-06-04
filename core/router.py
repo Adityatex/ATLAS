@@ -37,6 +37,11 @@ class Intent(Enum):
     CALENDAR_FREEBUSY = "calendar_freebusy"
     CALENDAR_DELETE = "calendar_delete"
     CALENDAR_UPDATE = "calendar_update"
+    TASKS_CREATE = "tasks_create"
+    TASKS_LIST = "tasks_list"
+    TASKS_COMPLETE = "tasks_complete"
+    TASKS_DELETE = "tasks_delete"
+    TASKS_MOVE = "tasks_move"
     WHATSAPP_SEND = "whatsapp_send"
     SPOTIFY_PLAY = "spotify_play"
     SPOTIFY_LIKE = "spotify_like"
@@ -101,6 +106,11 @@ LOCAL_TOOL_INTENTS = {
     Intent.CALENDAR_FREEBUSY,
     Intent.CALENDAR_DELETE,
     Intent.CALENDAR_UPDATE,
+    Intent.TASKS_CREATE,
+    Intent.TASKS_LIST,
+    Intent.TASKS_COMPLETE,
+    Intent.TASKS_DELETE,
+    Intent.TASKS_MOVE,
     Intent.WHATSAPP_SEND,
     Intent.SPOTIFY_PLAY,
     Intent.SPOTIFY_LIKE,
@@ -172,7 +182,7 @@ class OllamaToolRouter:
         else:
             if re.search(r'\b(play|put on|spotify|youtube|songs?|music|playlists?|albums?)\b', text_lower):
                 return "media"
-            if re.search(r'\b(whatsapp|messages?|emails?|gmail|calendar|schedule|meeting|reminder)\b', text_lower):
+            if re.search(r'\b(whatsapp|messages?|emails?|gmail|calendar|schedule|meeting|reminder|tasks?)\b', text_lower):
                 return "communication"
             if re.search(r'\b(open|launch|close|folder|file|system)\b', text_lower):
                 return "system"
@@ -266,6 +276,11 @@ class OllamaToolRouter:
                 "- calendar_freebusy: find a free time slot. data={\"period\": \"afternoon|morning|evening|today|tomorrow\", \"duration_minutes\": int}\n",
                 "- calendar_delete: cancel/delete an event. data={\"query\": event name or keyword}\n",
                 "- calendar_update: move/reschedule an event. data={\"query\": event name, \"new_time\": string, \"new_date\": optional string}\n",
+                "- tasks_create: create a task. data={\"title\": string, \"due\": optional string}\n",
+                "- tasks_list: list tasks. data={\"filter\": \"today|completed_today\"}\n",
+                "- tasks_complete: mark a task as completed. data={\"title\": string}\n",
+                "- tasks_delete: delete a task. data={\"title\": string}\n",
+                "- tasks_move: move a task to another list. data={\"title\": string, \"target_list\": string}\n",
             ]
             rules = [
                 "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
@@ -279,6 +294,12 @@ class OllamaToolRouter:
                 "- For 'find me a free slot', use calendar_freebusy. Extract the period and optional duration.\n",
                 "- For 'cancel my <event>', use calendar_delete with query set to the event name.\n",
                 "- For 'move/reschedule my <event> to <time>', use calendar_update with query and new_time.\n",
+                "- For 'add X to my tasks' or 'remind me to Y', use tasks_create. Extract the task title and optional due date/time.\n",
+                "- For 'what are my tasks', 'list my tasks', 'what's on my plate', use tasks_list with filter='today'.\n",
+                "- For 'show me completed tasks', use tasks_list with filter='completed_today'.\n",
+                "- For 'mark X as done/complete' or 'check off X', use tasks_complete.\n",
+                "- For 'delete/remove X task', use tasks_delete.\n",
+                "- For 'move X to Y list', use tasks_move.\n",
             ]
         elif domain == "media":
             tools = [
@@ -454,6 +475,11 @@ class GroqToolRouter(OllamaToolRouter):
                 "- calendar_freebusy: find a free time slot. data={\"period\": \"afternoon|morning|evening|today|tomorrow\", \"duration_minutes\": int}\n",
                 "- calendar_delete: cancel/delete an event. data={\"query\": event name or keyword}\n",
                 "- calendar_update: move/reschedule an event. data={\"query\": event name, \"new_time\": string, \"new_date\": optional string}\n",
+                "- tasks_create: create a task. data={\"title\": string, \"due\": optional string}\n",
+                "- tasks_list: list tasks. data={\"filter\": \"today|completed_today\"}\n",
+                "- tasks_complete: mark a task as completed. data={\"title\": string}\n",
+                "- tasks_delete: delete a task. data={\"title\": string}\n",
+                "- tasks_move: move a task to another list. data={\"title\": string, \"target_list\": string}\n",
             ]
             rules = [
                 "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
@@ -467,6 +493,12 @@ class GroqToolRouter(OllamaToolRouter):
                 "- For 'find me a free slot', use calendar_freebusy. Extract the period and optional duration.\n",
                 "- For 'cancel my <event>', use calendar_delete with query set to the event name.\n",
                 "- For 'move/reschedule my <event> to <time>', use calendar_update with query and new_time.\n",
+                "- For 'add X to my tasks' or 'remind me to Y', use tasks_create. Extract the task title and optional due date/time.\n",
+                "- For 'what are my tasks', 'list my tasks', 'what's on my plate', use tasks_list with filter='today'.\n",
+                "- For 'show me completed tasks', use tasks_list with filter='completed_today'.\n",
+                "- For 'mark X as done/complete' or 'check off X', use tasks_complete.\n",
+                "- For 'delete/remove X task', use tasks_delete.\n",
+                "- For 'move X to Y list', use tasks_move.\n",
             ]
         elif domain == "media":
             tools = [
@@ -947,6 +979,56 @@ class IntentRouter:
                 Intent.CALENDAR_UPDATE,
                 tool="calendar_update",
             ),
+            KeywordRule(
+                "tasks_create_fast",
+                [
+                    r"^\s*(?:add|create|make|put)\s+(.+?)\s+to\s+(?:my\s+)?tasks(?:\s+(?:due|by|for)\s+(.+?))?\s*[.!?]*$",
+                ],
+                Intent.TASKS_CREATE,
+                tool="tasks_create",
+            ),
+            KeywordRule(
+                "tasks_list_fast",
+                [
+                    r"^\s*(?:what\s+do\s+i\s+have\s+on\s+my\s+plate|what\s+are\s+my\s+tasks|list\s+(?:my\s+)?tasks)\s*[.!?]*$",
+                ],
+                Intent.TASKS_LIST,
+                tool="tasks_list",
+                data={"filter": "today"},
+            ),
+            KeywordRule(
+                "tasks_list_completed_fast",
+                [
+                    r"^\s*show\s+(?:me\s+)?completed\s+tasks\s*[.!?]*$",
+                ],
+                Intent.TASKS_LIST,
+                tool="tasks_list",
+                data={"filter": "completed_today"},
+            ),
+            KeywordRule(
+                "tasks_complete_fast",
+                [
+                    r"^\s*(?:mark|set|complete|check\s+off)\s+(.+?)\s+(?:as\s+)?(?:done|completed|finished|checked|off)\s*[.!?]*$",
+                ],
+                Intent.TASKS_COMPLETE,
+                tool="tasks_complete",
+            ),
+            KeywordRule(
+                "tasks_delete_fast",
+                [
+                    r"^\s*(?:delete|remove|kill|erase)\s+(?:the\s+|that\s+)?(.+?)\s+task\s*[.!?]*$",
+                ],
+                Intent.TASKS_DELETE,
+                tool="tasks_delete",
+            ),
+            KeywordRule(
+                "tasks_move_fast",
+                [
+                    r"^\s*(?:move|transfer)\s+(.+?)\s+to\s+(?:my\s+)?(.+?)\s+list\s*[.!?]*$",
+                ],
+                Intent.TASKS_MOVE,
+                tool="tasks_move",
+            ),
         ]
 
     def classify(self, text):
@@ -998,6 +1080,22 @@ class IntentRouter:
             elif best_match.name == "calendar_set_reminder":
                 minutes = int(best_match_obj.group(1)) if best_match_obj.lastindex else 15
                 data = {"action": "set_reminder", "minutes_before": minutes}
+            elif best_match.name == "tasks_create_fast":
+                title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+                due = best_match_obj.group(2).strip() if best_match_obj.lastindex and len(best_match_obj.groups()) >= 2 and best_match_obj.group(2) else ""
+                data = {"action": "create_task", "title": title}
+                if due:
+                    data["due"] = due
+            elif best_match.name == "tasks_complete_fast":
+                title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+                data = {"action": "complete_task", "title": title}
+            elif best_match.name == "tasks_delete_fast":
+                title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+                data = {"action": "delete_task", "title": title}
+            elif best_match.name == "tasks_move_fast":
+                title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+                target_list = best_match_obj.group(2).strip() if best_match_obj.lastindex and len(best_match_obj.groups()) >= 2 and best_match_obj.group(2) else ""
+                data = {"action": "move_task", "title": title, "target_list": target_list}
             result = {
                 "intent": best_match.intent.value,
                 "tool": best_match.tool or best_match.intent.value,
