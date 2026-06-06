@@ -84,7 +84,7 @@ class AtlasCore:
         
         self.files = FilesystemAgent()
         self.whatsapp = WhatsAppAgent()
-        self.gmail = GmailAgent(llm_client=self.brain.cloud_client)
+        self.gmail = GmailAgent(llm_client=self.brain.cloud_client, summarize_client=self.brain.gemma_client)
         self.calendar = CalendarAgent(llm_client=self.brain.cloud_client)
         self.tasks = TasksAgent(llm_client=self.brain.cloud_client)
         self.youtube_agent = YouTubeAgent()
@@ -123,6 +123,8 @@ class AtlasCore:
         self.task_thread = None
         self.task_stop_event = threading.Event()
         self.browser_hide_timer = None
+        self._hot_mic_active = False
+        self._hot_mic_timeout = 8.0
 
     def start(self):
         logger.info("ATLAS Core starting...")
@@ -177,6 +179,9 @@ class AtlasCore:
             self.hud.set_microphone(active=False, level=12)
             with self._mode_lock: self._mode = "idle"
             self.vad.reset()
+            if self._hot_mic_active:
+                self._end_hot_mic(default_to_no=True)
+                return
             logger.info(f"VAD reset: {self.vad.stats}")
             self.wake_engine.resume()
             return
@@ -249,6 +254,34 @@ class AtlasCore:
             if task_type == "youtube":
                 logger.info(f"Routing YouTube follow-up: '{cleaned}'")
                 self._start_task(self._process_youtube_task, cleaned, confirmed=is_confirmed, data_override=orig_data)
+            elif task_type == "youtube_hot_mic":
+                logger.info(f"Routing YouTube hot-mic follow-up: '{cleaned}'")
+                self._hot_mic_active = False
+                self.vad.silence_duration = 0.8
+                if re.search(r"(?i)(?:actually|search\s+for|find|look\s+for)", cleaned):
+                    channel_match = re.search(r"(?:from|by)\s+(.+?)\s*[.!]*$", cleaned)
+                    new_channel = channel_match.group(1).strip() if channel_match else ""
+                    if new_channel:
+                        self.active_context = {"task": "youtube_hot_mic", "text": f"Play latest video from {new_channel}", "data": {"channel": new_channel}}
+                        self._start_task(self._process_youtube_search_latest, new_channel)
+                    else:
+                        self.speaker.speak("Sorry, which channel would you like to search?")
+                        self._start_hot_mic_listening()
+                    return
+                if is_confirmed or re.search(r"(?i)(?:yes|yeah|play\s+it|that\s+one|sure|ok|okay)", cleaned):
+                    self._start_task(self._process_youtube_play_pip, orig_data.get("url", ""))
+                    return
+                if self._is_rejection(cleaned) or re.search(r"(?i)(?:no|nah|don'?t|skip|cancel|not\s+this)", cleaned):
+                    self.active_context = None
+                    self.pending_input_task = None
+                    self.hud.clear_pending_action()
+                    self.wake_engine.resume()
+                    self.hud.set_microphone(active=False, level=12, device=self._microphone_device_name(), hot_mic=False)
+                    self.speaker.speak("Alright.")
+                    return
+                self.speaker.speak("Sorry, was that yes or no?")
+                self._start_hot_mic_listening()
+                return
             elif task_type == "gmail":
                 logger.info(f"Routing Gmail follow-up: '{cleaned}'")
                 self._start_task(self._process_gmail_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
@@ -286,6 +319,24 @@ class AtlasCore:
         logger.info("Follow-up listening started.")
         self.hud.set_microphone(active=True, level=72, device=self._microphone_device_name())
         threading.Thread(target=self._capture_and_process, daemon=True).start()
+
+    def _start_hot_mic_listening(self):
+        self._hot_mic_active = True
+        self.vad.silence_duration = self._hot_mic_timeout
+        logger.info(f"Hot mic listening started (timeout={self._hot_mic_timeout}s)")
+        self.hud.set_microphone(active=True, level=85, device="Hot Mic", hot_mic=True)
+        threading.Thread(target=self._capture_and_process, daemon=True).start()
+
+    def _end_hot_mic(self, default_to_no=True):
+        self._hot_mic_active = False
+        self.vad.silence_duration = 0.8
+        if default_to_no:
+            self.active_context = None
+            self.pending_input_task = None
+            self.hud.clear_pending_action()
+        self.wake_engine.resume()
+        self.hud.set_microphone(active=False, level=12, device=self._microphone_device_name(), hot_mic=False)
+        logger.info("Hot mic ended, returning to wake-word mode.")
 
     def handle_hud_command(self, text):
         self._handle_input_text(text, source="hud")
@@ -450,8 +501,12 @@ class AtlasCore:
             Intent.BROWSER_SEARCH.value, Intent.BROWSER_OPEN_URL.value,
             Intent.BROWSER_EXTRACT.value,
         }
+        custom_filler_intents = {
+            Intent.GMAIL_SUMMARIZE.value, Intent.GMAIL_URGENT.value, 
+            Intent.GMAIL_GET_MESSAGE.value, Intent.GMAIL_CHECK.value
+        }
         if intent in browser_intents:
-            if not getattr(self, '_filler_played', False):
+            if not getattr(self, '_filler_played', False) and intent not in custom_filler_intents:
                 self._play_filler("query")
                 self._filler_played = True
             if not self.browser_service.is_running:
@@ -501,6 +556,43 @@ class AtlasCore:
             return True
 
         if intent in (Intent.YOUTUBE_PLAY.value, Intent.YOUTUBE_SEARCH.value):
+            tool = classification.get("tool", intent)
+            if tool == "youtube_search_latest":
+                channel = data.get("channel", "")
+                if not channel and data.get("query"):
+                    channel = data["query"]
+                if not channel:
+                    channel_match = re.search(r"(?:from|by)\s+(.+?)\s*[.!?]*$", text)
+                    channel = channel_match.group(1).strip() if channel_match else ""
+                if not channel and data.get("contextual"):
+                    if self.active_context and self.active_context.get("data", {}).get("channel"):
+                        channel = self.active_context["data"]["channel"]
+                TaskDispatcher.process_youtube_search_latest(self, channel, stop_event=stop_event)
+                return True
+            if tool == "youtube_play_pip":
+                video_url = data.get("url", "")
+                if not video_url and self.active_context and self.active_context.get("data", {}).get("url"):
+                    video_url = self.active_context["data"]["url"]
+                if video_url:
+                    TaskDispatcher.process_youtube_play_pip(self, video_url, stop_event=stop_event)
+                else:
+                    TaskDispatcher.process_youtube_task(self, text, stop_event=stop_event, data_override=data)
+                return True
+            if tool == "youtube_stay_results":
+                TaskDispatcher.process_youtube_stay_results(self, stop_event=stop_event)
+                return True
+            if tool == "youtube_pause":
+                TaskDispatcher.process_youtube_pause(self, stop_event=stop_event)
+                return True
+            if tool == "youtube_resume":
+                TaskDispatcher.process_youtube_resume(self, stop_event=stop_event)
+                return True
+            if tool == "youtube_next":
+                TaskDispatcher.process_youtube_next(self, stop_event=stop_event)
+                return True
+            if tool == "youtube_prev":
+                TaskDispatcher.process_youtube_prev(self, stop_event=stop_event)
+                return True
             payload = {"action": data.get("action", "play"), **data}
             TaskDispatcher.process_youtube_task(self, text, stop_event=stop_event, data_override=payload)
             return True
@@ -525,6 +617,10 @@ class AtlasCore:
                 payload.setdefault("action", "batch_modify")
             if intent == Intent.GMAIL_URGENT.value:
                 payload.setdefault("action", "urgent")
+                
+            if intent in (Intent.GMAIL_SUMMARIZE.value, Intent.GMAIL_URGENT.value, Intent.GMAIL_GET_MESSAGE.value, Intent.GMAIL_CHECK.value):
+                self.speaker.speak_async("Reading your email..." if intent == Intent.GMAIL_GET_MESSAGE.value else "Checking your emails...")
+                
             TaskDispatcher.process_gmail_task(self, text, stop_event=stop_event, data_override=payload or None)
             return True
 
@@ -660,6 +756,12 @@ class AtlasCore:
     def _process_youtube_task(self, text, stop_event=None, confirmed=False, data_override=None):
         TaskDispatcher.process_youtube_task(self, text, stop_event, confirmed, data_override)
 
+    def _process_youtube_search_latest(self, channel, stop_event=None):
+        TaskDispatcher.process_youtube_search_latest(self, channel, stop_event)
+
+    def _process_youtube_play_pip(self, video_url, stop_event=None):
+        TaskDispatcher.process_youtube_play_pip(self, video_url, stop_event)
+
     def _process_gmail_task(self, text, stop_event=None, confirmed=False, data_override=None):
         TaskDispatcher.process_gmail_task(self, text, stop_event, confirmed, data_override)
 
@@ -742,10 +844,20 @@ class AtlasCore:
             self.status_speech_thread.join(timeout=timeout)
 
     def _is_confirmation(self, text):
-        return re.sub(r"[^\w\s]", "", text).strip().lower() in {"yes", "yeah", "yep", "confirm", "do it", "sure", "watch it", "play it", "ok", "okay"}
+        cleaned = re.sub(r"[^\w\s]", "", text).strip().lower()
+        if cleaned in {"yes", "yeah", "yep", "confirm", "do it", "watch it", "play it", "ok", "okay", "sure", "that one"}:
+            return True
+        if re.search(r"(?i)\b(?:yes|play\s+it|that\s+one|sure)\b", cleaned):
+            return True
+        return False
 
     def _is_rejection(self, text):
-        return re.sub(r"[^\w\s]", "", text).strip().lower() in {"no", "nope", "cancel", "stop", "dont", "abort"}
+        cleaned = re.sub(r"[^\w\s]", "", text).strip().lower()
+        if cleaned in {"no", "nope", "cancel", "stop", "dont", "abort", "nah", "skip", "not this one"}:
+            return True
+        if re.search(r"(?i)\b(?:no|nah|don'?t|skip|cancel)\b", cleaned):
+            return True
+        return False
 
     def _toggle_ai_mode(self, enabled):
         if "browser" not in self.config:

@@ -130,7 +130,14 @@ function renderTopStatus(nextState) {
   const mic = nextState.microphone || {};
   const vision = nextState.vision || nextState.camera || {};
 
-  updatePill('mic-pill', mic.active ? 'MIC ON' : 'MIC OFF', mic.active ? 'ok' : '');
+  const isHotMic = mic.hot_mic;
+  updatePill('mic-pill', isHotMic ? 'HOT MIC' : mic.active ? 'MIC ON' : 'MIC OFF', isHotMic ? 'alert' : mic.active ? 'ok' : '');
+
+  const micIcon = $('mic-pill')?.querySelector('i');
+  if (micIcon) {
+    micIcon.setAttribute('data-lucide', isHotMic ? 'radio' : 'mic');
+  }
+
   updatePill(
     'vision-pill',
     vision.status && vision.status !== 'standby' ? 'VISION ON' : 'VISION OFF',
@@ -139,6 +146,7 @@ function renderTopStatus(nextState) {
 
   const wave = $('top-wave');
   if (wave) {
+    wave.classList.toggle('hot-mic-pulse', isHotMic);
     wave.style.opacity = mic.active ? '1' : '0.35';
     const level = clamp(mic.level || 8);
     wave.querySelectorAll('.v-bar').forEach((bar, i) => {
@@ -206,7 +214,11 @@ function renderTask(nextState) {
   const progress = clamp(card.progress ?? (busy ? 62 : 0));
 
   setText('task-name', (pending?.title || card.name || (busy ? 'Executing task' : 'Idle')).toUpperCase());
-  setText('task-subtext', pending?.preview || card.subtext || browser.result || 'No task executing.');
+  let subtext = pending?.preview || card.subtext || browser.result || 'No task executing.';
+  if (browser.pip) {
+    subtext += ' [PiP]';
+  }
+  setText('task-subtext', subtext);
   updateTaskRing(progress);
 }
 

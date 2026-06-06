@@ -17,6 +17,14 @@ class YouTubeResult:
         return False
 
 
+LATEST_VIDEO_PATTERNS = [
+    r"(?:play\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)(?:\s*[.!?]*$)",
+    r"(?:what'?s?\s+the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)(?:\s*[.!?]*$)",
+    r"(?:show\s+me\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)(?:\s*[.!?]*$)",
+    r"(?:play\s+)?(?:their\s+)?latest\s+video\s*[.!?]*$",
+]
+
+
 class YouTubeAgent:
     def __init__(self):
         pass
@@ -37,6 +45,23 @@ class YouTubeAgent:
         query = data.get("query", "")
         url = data.get("url", "")
         video_id = data.get("video_id", "")
+        channel = data.get("channel", "")
+
+        if action == "search_latest" and channel:
+            return YouTubeResult(
+                ok=True,
+                user_message=f"Finding the latest video from {channel}.",
+                action="search_latest",
+                data={"channel": channel},
+            )
+
+        if action == "search_latest_contextual":
+            return YouTubeResult(
+                ok=True,
+                user_message="Finding their latest video.",
+                action="search_latest",
+                data={"channel": ""},
+            )
 
         if action == "search" and query:
             search_query = self._build_search_query(query)
@@ -133,6 +158,17 @@ class YouTubeAgent:
             if m:
                 query = m.group(1).strip() if m.group(1) else ""
                 return {"action": "summary", "query": query}
+
+        for pat in LATEST_VIDEO_PATTERNS:
+            m = re.search(pat, text, re.IGNORECASE)
+            if m:
+                channel = m.group(1).strip() if m.lastindex and m.group(1) else ""
+                if channel and channel.lower() not in ("youtube", "video", "upload"):
+                    return {"action": "search_latest", "channel": channel}
+                if not channel:
+                    return {"action": "search_latest_contextual", "channel": ""}
+                if channel.lower() in ("youtube", "video", "upload"):
+                    return {"action": "search_latest_contextual", "channel": ""}
 
         play_patterns = [
             r"(?:play|watch|put on)\s+(.+?)\s+(?:on\s+)?(?:youtube|video)",

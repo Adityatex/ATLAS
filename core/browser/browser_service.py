@@ -193,3 +193,130 @@ class BrowserService:
         """
         result = self._mcp.evaluate(js)
         return (result or "").strip()
+
+    def navigate_to_channel_videos(self, channel_name):
+        channel_clean = channel_name.strip().replace(" ", "")
+        url = f"https://www.youtube.com/@{channel_clean}/videos"
+        return self._mcp.navigate(url)
+
+    def get_visible_videos(self):
+        js = """
+        () => {
+            const videos = [];
+            const items = document.querySelectorAll('ytd-rich-item-renderer, ytd-video-renderer');
+            for (const item of items) {
+                const anchor = item.querySelector('a#thumbnail');
+                const href = anchor ? anchor.getAttribute('href') : '';
+                if (!href || href.includes('/shorts/')) continue;
+                const titleEl = item.querySelector('#video-title');
+                const title = titleEl ? (titleEl.innerText || titleEl.textContent || '').trim() : '';
+                const timeEl = item.querySelector('span.ytd-thumbnail-overlay-time-status-renderer, span.ytd-badge-supported-renderer');
+                const duration = timeEl ? (timeEl.innerText || timeEl.textContent || '').trim() : '';
+                if (duration) {
+                    const parts = duration.split(':').map(Number);
+                    const secs = parts.length === 2 ? parts[0]*60 + parts[1] : parts[0];
+                    if (secs < 60) continue;
+                }
+                const metaEls = item.querySelectorAll('#metadata-line span');
+                let relativeTime = '';
+                for (const el of metaEls) {
+                    const txt = (el.innerText || el.textContent || '').trim();
+                    if (/\\d+\\s*(second|minute|hour|day|week|month|year)/i.test(txt)) {
+                        relativeTime = txt;
+                        break;
+                    }
+                }
+                videos.push({ title, url: 'https://www.youtube.com' + href, relativeTime });
+            }
+            return JSON.stringify(videos.slice(0, 5));
+        }
+        """
+        result = self._mcp.evaluate(js)
+        if result:
+            try:
+                return json.loads(result) if isinstance(result, str) else result
+            except (json.JSONDecodeError, TypeError):
+                pass
+        return []
+
+    def click_first_video(self):
+        js = """
+        () => {
+            const items = document.querySelectorAll('ytd-rich-item-renderer, ytd-video-renderer');
+            for (const item of items) {
+                const anchor = item.querySelector('a#thumbnail');
+                if (anchor) {
+                    const href = anchor.getAttribute('href');
+                    if (href && !href.includes('/shorts/')) {
+                        anchor.click();
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        """
+        result = self._mcp.evaluate(js)
+        return result is True
+
+    def minimize_browser(self):
+        js = """
+        () => {
+            if (typeof window !== 'undefined' && window.windowControl) {
+                window.windowControl.minimize();
+                return true;
+            }
+            return false;
+        }
+        """
+        result = self._mcp.evaluate(js)
+        return result is True
+
+    def enter_pip(self):
+        js = """
+        () => {
+            const video = document.querySelector('video');
+            if (video && !document.pictureInPictureElement) {
+                video.requestPictureInPicture().catch(() => {});
+                return true;
+            }
+            return false;
+        }
+        """
+        result = self._mcp.evaluate(js)
+        return result is True
+
+    def exit_pip(self):
+        js = """
+        () => {
+            if (document.pictureInPictureElement) {
+                document.exitPictureInPicture().catch(() => {});
+                return true;
+            }
+            return false;
+        }
+        """
+        result = self._mcp.evaluate(js)
+        return result is True
+
+    def click_next_video(self):
+        js = """
+        () => {
+            const btn = document.querySelector('a.ytp-next-button');
+            if (btn) { btn.click(); return true; }
+            return false;
+        }
+        """
+        result = self._mcp.evaluate(js)
+        return result is True
+
+    def click_prev_video(self):
+        js = """
+        () => {
+            const btn = document.querySelector('a.ytp-prev-button');
+            if (btn) { btn.click(); return true; }
+            return false;
+        }
+        """
+        result = self._mcp.evaluate(js)
+        return result is True

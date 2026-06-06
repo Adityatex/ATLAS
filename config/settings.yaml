@@ -79,6 +79,9 @@ ollama:
   classifier_model: "liquidai/lfm2.5-1.2b-instruct"
   embedding_model: "nomic-embed-text"
 
+google_ai_studio:
+  api_key: ""
+  model: "gemma-4-26b-a4b-it"
 
 hud:
   port: 8765

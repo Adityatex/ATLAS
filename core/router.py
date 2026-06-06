@@ -801,6 +801,84 @@ class IntentRouter:
                 tool="browser_search",
             ),
             KeywordRule(
+                "youtube_latest_video",
+                [
+                    r"^\s*(?:play\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
+                    r"^\s*(?:what'?s?\s+the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
+                    r"^\s*(?:show\s+me\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
+                ],
+                Intent.YOUTUBE_SEARCH,
+                tool="youtube_search_latest",
+            ),
+            KeywordRule(
+                "youtube_latest_contextual",
+                [
+                    r"^\s*play\s+(?:their\s+)?latest\s+video\s*[.!?]*$",
+                ],
+                Intent.YOUTUBE_SEARCH,
+                tool="youtube_search_latest",
+                data={"contextual": True},
+            ),
+            KeywordRule(
+                "youtube_hot_mic_yes",
+                [
+                    r"^\s*(?:yes|yeah|yep|sure|play\s+it|that\s+one|ok|okay)\s*[.!?]*$",
+                ],
+                Intent.YOUTUBE_PLAY,
+                tool="youtube_play_pip",
+                data={"hot_mic": True},
+            ),
+            KeywordRule(
+                "youtube_hot_mic_no",
+                [
+                    r"^\s*(?:no|nah|nope|not\s+this\s+one|don'?t\s+need\s+to\s+play\s+it|skip|cancel)\s*[.!?]*$",
+                ],
+                Intent.YOUTUBE_SEARCH,
+                tool="youtube_stay_results",
+                data={"hot_mic": True},
+            ),
+            KeywordRule(
+                "youtube_hot_mic_refine",
+                [
+                    r"^\s*no,?\s*(?:actually|wait)\s+.*?(?:search\s+for|find|look\s+for)\s+(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
+                ],
+                Intent.YOUTUBE_SEARCH,
+                tool="youtube_search_latest",
+                data={"hot_mic": True},
+            ),
+            KeywordRule(
+                "youtube_pause_playback",
+                [
+                    r"^\s*pause\s+(?:the\s+)?(?:video|youtube)\s*[.!?]*$",
+                ],
+                Intent.YOUTUBE_PLAY,
+                tool="youtube_pause",
+            ),
+            KeywordRule(
+                "youtube_resume_playback",
+                [
+                    r"^\s*(?:resume|play)\s+(?:the\s+)?(?:video|youtube)\s*[.!?]*$",
+                ],
+                Intent.YOUTUBE_PLAY,
+                tool="youtube_resume",
+            ),
+            KeywordRule(
+                "youtube_next_video",
+                [
+                    r"^\s*(?:next|skip)\s+(?:video|youtube\s+video)\s*[.!?]*$",
+                ],
+                Intent.YOUTUBE_PLAY,
+                tool="youtube_next",
+            ),
+            KeywordRule(
+                "youtube_prev_video",
+                [
+                    r"^\s*(?:previous|prev)\s+(?:video|youtube\s+video)\s*[.!?]*$",
+                ],
+                Intent.YOUTUBE_PLAY,
+                tool="youtube_prev",
+            ),
+            KeywordRule(
                 "basic_chat",
                 [
                     r"^\s*(?:hello|hi|hey|greetings|how\s*are\s*you|who\s*are\s*you|introduce\s*yourself|what\s*is\s*your\s*name|thanks|thank\s*you|good\s*(?:morning|afternoon|evening|night)|what's\s*up)\s*[.!?]*$",

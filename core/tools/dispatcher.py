@@ -42,6 +42,27 @@ class TaskDispatcher:
             if tool_name in ("youtube_play",) or ("youtube" in original_text.lower() and tool_name.startswith("media_")):
                 TaskDispatcher.process_youtube_task(core, original_text, stop_event=stop_event)
 
+            elif tool_name in ("youtube_search_latest",):
+                TaskDispatcher.process_youtube_search_latest(core, original_text, stop_event=stop_event)
+
+            elif tool_name in ("youtube_play_pip",):
+                TaskDispatcher.process_youtube_play_pip(core, original_text, stop_event=stop_event)
+
+            elif tool_name in ("youtube_stay_results",):
+                TaskDispatcher.process_youtube_stay_results(core, stop_event=stop_event)
+
+            elif tool_name in ("youtube_pause",):
+                TaskDispatcher.process_youtube_pause(core, stop_event=stop_event)
+
+            elif tool_name in ("youtube_resume",):
+                TaskDispatcher.process_youtube_resume(core, stop_event=stop_event)
+
+            elif tool_name in ("youtube_next",):
+                TaskDispatcher.process_youtube_next(core, stop_event=stop_event)
+
+            elif tool_name in ("youtube_prev",):
+                TaskDispatcher.process_youtube_prev(core, stop_event=stop_event)
+
             elif tool_name == "gmail_agent" or ("gmail" in original_text.lower() or "email" in original_text.lower()):
                 TaskDispatcher.process_gmail_task(core, original_text, stop_event=stop_event)
 
@@ -196,7 +217,8 @@ class TaskDispatcher:
                     break
                 time.sleep(1.0)
 
-            result = core.gmail.run_command(text, confirmed=confirmed, stop_event=stop_event, data_override=data_override)
+            persona_val = core.persona.current if hasattr(core, "persona") else "butler"
+            result = core.gmail.run_command(text, confirmed=confirmed, stop_event=stop_event, data_override=data_override, persona=persona_val)
             logger.info(
                 f"Gmail result: action={result.action}, requires_confirmation={result.requires_confirmation}, "
                 f"requires_input={result.requires_input}"
@@ -208,7 +230,7 @@ class TaskDispatcher:
                 if not (stop_event and stop_event.is_set()): core.speaker.speak(result.input_prompt or result.confirmation_prompt)
                 return
 
-            if not (stop_event and stop_event.is_set()): core.speaker.speak(core._naturalize(result.user_message))
+            if not (stop_event and stop_event.is_set()): core.speaker.speak(result.user_message)
         finally:
             TaskDispatcher.finalize_task_flow(core, stop_event)
 
@@ -285,6 +307,148 @@ class TaskDispatcher:
                 return
 
             if not (stop_event and stop_event.is_set()): core.speaker.speak(core._naturalize(response))
+        finally:
+            TaskDispatcher.finalize_task_flow(core, stop_event)
+
+    @staticmethod
+    def process_youtube_search_latest(core, channel, stop_event=None):
+        try:
+            logger.info(f"YouTube search_latest started: channel={channel}")
+            if not core.browser_service.is_running:
+                core.browser_service.start()
+
+            channel_clean = channel.strip()
+            core.browser_service.navigate_to_channel_videos(channel_clean)
+            time.sleep(3.0)
+
+            videos = core.browser_service.get_visible_videos()
+            logger.info(f"Found {len(videos)} visible videos")
+
+            if not videos:
+                core.speaker.speak(f"I couldn't find any videos from {channel}.")
+                core.wake_engine.resume()
+                return
+
+            best = videos[0]
+            title = best.get("title", "Untitled")
+            relative_time = best.get("relativeTime", "recently")
+            video_url = best.get("url", "")
+
+            tts_message = f"{channel}'s latest video is '{title}', uploaded {relative_time}. Play it?"
+            core.active_context = {
+                "task": "youtube_hot_mic",
+                "text": f"Play the latest video from {channel}",
+                "data": {"url": video_url, "title": title, "channel": channel},
+            }
+
+            core.hud.set_pending_action(
+                command=f"Play latest video from {channel}",
+                category="youtube",
+                title="YouTube",
+                preview=f"{title} ({relative_time})",
+                target="YouTube",
+            )
+
+            if not (stop_event and stop_event.is_set()):
+                core.speaker.speak(core._naturalize(tts_message))
+
+            core._start_hot_mic_listening()
+
+        except Exception as e:
+            logger.error(f"YouTube search_latest error: {e}")
+            core.speaker.speak("I ran into an error finding the latest video.")
+            core.wake_engine.resume()
+
+    @staticmethod
+    def process_youtube_play_pip(core, video_url, stop_event=None):
+        try:
+            logger.info(f"YouTube play_pip started: url={video_url}")
+            if not core.browser_service.is_running:
+                core.browser_service.start()
+
+            core.browser_service.navigate(video_url)
+            time.sleep(2.0)
+            core.browser_service.play_youtube_video()
+            time.sleep(0.5)
+            core.browser_service.enter_pip()
+            time.sleep(0.3)
+
+            core.hud.set_browser(status="executing", target="YouTube", result="Playing in PiP")
+            if not (stop_event and stop_event.is_set()):
+                core.speaker.speak("Playing.")
+        except Exception as e:
+            logger.error(f"YouTube play_pip error: {e}")
+            core.speaker.speak("I ran into an error starting playback.")
+        finally:
+            TaskDispatcher.finalize_task_flow(core, stop_event)
+
+    @staticmethod
+    def process_youtube_stay_results(core, stop_event=None):
+        try:
+            logger.info("YouTube stay_results: leaving results page visible, closing mic.")
+            core.hud.clear_pending_action()
+            if not (stop_event and stop_event.is_set()):
+                core.speaker.speak("Alright.")
+        finally:
+            TaskDispatcher.finalize_task_flow(core, stop_event)
+
+    @staticmethod
+    def process_youtube_pause(core, stop_event=None):
+        try:
+            logger.info("YouTube pause started")
+            core.browser_service.pause_youtube_video()
+            time.sleep(0.3)
+            core.browser_service.exit_pip()
+            core.hud.set_browser(status="paused", target="YouTube", result="Paused")
+            if not (stop_event and stop_event.is_set()):
+                core.speaker.speak("Paused.")
+        except Exception as e:
+            logger.error(f"YouTube pause error: {e}")
+        finally:
+            TaskDispatcher.finalize_task_flow(core, stop_event)
+
+    @staticmethod
+    def process_youtube_resume(core, stop_event=None):
+        try:
+            logger.info("YouTube resume started")
+            core.browser_service.play_youtube_video()
+            time.sleep(0.3)
+            core.browser_service.enter_pip()
+            core.hud.set_browser(status="executing", target="YouTube", result="Playing in PiP")
+            if not (stop_event and stop_event.is_set()):
+                core.speaker.speak("Resuming.")
+        except Exception as e:
+            logger.error(f"YouTube resume error: {e}")
+        finally:
+            TaskDispatcher.finalize_task_flow(core, stop_event)
+
+    @staticmethod
+    def process_youtube_next(core, stop_event=None):
+        try:
+            logger.info("YouTube next video started")
+            core.browser_service.click_next_video()
+            time.sleep(1.0)
+            core.browser_service.play_youtube_video()
+            core.hud.set_browser(status="executing", target="YouTube", result="Next video")
+            if not (stop_event and stop_event.is_set()):
+                core.speaker.speak("Skipping to next.")
+        except Exception as e:
+            logger.error(f"YouTube next error: {e}")
+        finally:
+            TaskDispatcher.finalize_task_flow(core, stop_event)
+
+    @staticmethod
+    def process_youtube_prev(core, stop_event=None):
+        try:
+            logger.info("YouTube previous video started")
+            core.browser_service.click_prev_video()
+            time.sleep(1.0)
+            core.browser_service.play_youtube_video()
+            core.hud.set_browser(status="executing", target="YouTube", result="Previous video")
+            if not (stop_event and stop_event.is_set()):
+                core.speaker.speak("Going back.")
+        except Exception as e:
+            logger.error(f"YouTube prev error: {e}")
         finally:
             TaskDispatcher.finalize_task_flow(core, stop_event)
 

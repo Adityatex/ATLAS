@@ -142,6 +142,69 @@ class OllamaBrainClient:
         return response
 
 
+class GoogleAIStudioClient:
+    def __init__(self, api_key=None, model="gemma-4-26b-a4b-it"):
+        self.api_key = api_key
+        self.model = model
+        self._available = None
+        self._client = None
+
+    @property
+    def available(self):
+        if self._available is None:
+            self._check()
+        return self._available
+
+    def _check(self):
+        if not self.api_key:
+            self._available = False
+            return
+        try:
+            from google import genai
+            self._client = genai.Client(api_key=self.api_key)
+            self._available = True
+        except Exception:
+            self._available = False
+
+    def generate(self, system_prompt, user_message, memory_context=""):
+        if not self.available:
+            raise RuntimeError("Google AI Studio client unavailable")
+
+        from core.logger import logger
+        from google.genai import types
+
+        sys_text = system_prompt
+        if memory_context:
+            sys_text += f"\n\nRelevant memory context:\n{memory_context}"
+
+        try:
+            response = self._client.models.generate_content(
+                model=self.model,
+                contents=user_message,
+                config=types.GenerateContentConfig(
+                    system_instruction=sys_text,
+                    temperature=0.7,
+                    max_output_tokens=2048,
+                ),
+            )
+            
+            # The SDK might return an empty string or None if generation is blocked or fails
+            text_val = response.text
+            if text_val:
+                return text_val.strip()
+            
+            # If we got here, text is empty or None
+            finish_reason = str(response.candidates[0].finish_reason) if response.candidates else 'Unknown'
+            logger.warning(f"Google AI Studio returned no text. Finish reason: {finish_reason}")
+            
+            if "MAX_TOKENS" in finish_reason:
+                return "The summary was too long and got cut off."
+            return "I couldn't generate a summary due to an API restriction or safety filter."
+        except Exception as e:
+            logger.error(f"Google AI Studio error: {e}")
+            raise
+
+
 class Brain:
     def __init__(self, config_path=None):
         if config_path is None:
@@ -154,6 +217,7 @@ class Brain:
 
         groq_cfg = self.config.get("groq", {})
         ollama_cfg = self.config.get("ollama", {})
+        gai_cfg = self.config.get("google_ai_studio", {})
 
         groq_api_key = os.environ.get("GROQ_API_KEY") or groq_cfg.get("api_key", "")
         self.cloud_client = GroqClient(
@@ -164,6 +228,11 @@ class Brain:
         self.local_client = OllamaBrainClient(
             host=ollama_cfg.get("host", "http://127.0.0.1:11434"),
             model=ollama_cfg.get("brain_model", "liquidai/lfm2.5-1.2b-instruct"),
+        )
+        gai_api_key = os.environ.get("GOOGLE_API_KEY") or gai_cfg.get("api_key", "")
+        self.gemma_client = GoogleAIStudioClient(
+            api_key=gai_api_key,
+            model=gai_cfg.get("model", "gemma-4-26b-a4b")
         )
 
         self._system_prompt = SYSTEM_PROMPT

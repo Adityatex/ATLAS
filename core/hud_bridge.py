@@ -36,7 +36,7 @@ class HudBridge:
         self._memory_notes = []
         self._recent_events = []
         self._pending_action = None
-        self._microphone_state = {"active": False, "level": 12, "device": "Idle"}
+        self._microphone_state = {"active": False, "level": 12, "device": "Idle", "hot_mic": False}
         self._camera_state = {
             "label": "Camera offline",
             "status": "standby",
@@ -46,6 +46,7 @@ class HudBridge:
             "status": "idle",
             "target": "No active task",
             "result": "",
+            "pip": False,
         }
         self._system_state = {
             "cpu": 0.0,
@@ -80,12 +81,13 @@ class HudBridge:
             self._server = None
         logger.info("HUD server stopped")
 
-    def set_microphone(self, active=False, level=12, device=""):
+    def set_microphone(self, active=False, level=12, device="", hot_mic=False):
         with self._lock:
             self._microphone_state = {
                 "active": active,
                 "level": min(100, max(0, int(level))),
                 "device": device or "Default",
+                "hot_mic": hot_mic,
             }
 
     def set_camera(self, label="", status="", source=""):
@@ -97,7 +99,7 @@ class HudBridge:
             if source:
                 self._camera_state["source"] = source
 
-    def set_browser(self, status="", target="", result=""):
+    def set_browser(self, status="", target="", result="", pip=False):
         with self._lock:
             if status:
                 self._browser_state["status"] = status
@@ -105,6 +107,7 @@ class HudBridge:
                 self._browser_state["target"] = target
             if result:
                 self._browser_state["result"] = result
+            self._browser_state["pip"] = pip
 
     def set_pending_action(self, command="", category="", title="", preview="", target=""):
         with self._lock:

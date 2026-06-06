@@ -20,17 +20,18 @@ class GmailResult:
 
 
 class GmailAgent:
-    def __init__(self, credentials_path=None, token_path=None, llm_client=None):
+    def __init__(self, credentials_path=None, token_path=None, llm_client=None, summarize_client=None):
         self._credentials_path = credentials_path
         self._token_path = token_path
         self._service = None
         self._llm_client = llm_client
+        self._summarize_client = summarize_client or llm_client
 
     @property
     def available(self):
         return self._get_service() is not None
 
-    def run_command(self, text, confirmed=False, stop_event=None, data_override=None):
+    def run_command(self, text, confirmed=False, stop_event=None, data_override=None, persona="butler"):
         text = text.strip()
         if not text:
             return GmailResult(ok=False, user_message="No command provided.")
@@ -45,7 +46,7 @@ class GmailAgent:
         action = data.get("action", "check")
 
         if action == "check":
-            return self._check_inbox(confirmed)
+            return self._check_inbox(data, confirmed, persona)
 
         if action == "send":
             return self._prepare_send(data, confirmed)
@@ -55,19 +56,19 @@ class GmailAgent:
             return self._search_emails(query, confirmed)
 
         if action == "get_message":
-            return self._get_message(data, confirmed)
+            return self._get_message(data, confirmed, persona)
 
         if action == "reply":
             return self._reply(data, confirmed)
 
         if action == "summarize":
-            return self._summarize(data, confirmed)
+            return self._summarize(data, confirmed, persona)
 
         if action == "batch_modify":
             return self._batch_modify(data, confirmed)
 
         if action == "urgent":
-            return self._urgent(data, confirmed)
+            return self._urgent(data, confirmed, persona)
 
         return GmailResult(ok=False, user_message="Unknown Gmail action.")
 
@@ -116,8 +117,9 @@ class GmailAgent:
             return {"action": "batch_modify", "query": query, "batch_action": "mark_unread" if is_unread else "mark_read"}
 
         # check inbox / unread count
-        if any(w in lower for w in ["check", "read", "inbox", "unread", "new mail", "any email"]):
-            return {"action": "check"}
+        if any(w in lower for w in ["check", "read", "inbox", "unread", "new mail", "any email", "new emails", "latest emails"]):
+            unread_only = "unread" in lower
+            return {"action": "check", "unread_only": unread_only}
 
         # send email
         m = re.search(r"(?:send|compose|write)\s+(?:an?\s+)?(?:email|mail)\s+(?:to\s+)?(.+?)(?:\s+(?:about|regarding|subject|saying|with subject)\s+(.+?))?(?:\s+(?:saying|body|content|message)\s+(.+?))?$", text, re.IGNORECASE | re.DOTALL)
@@ -138,7 +140,7 @@ class GmailAgent:
 
         return None
 
-    def _check_inbox(self, confirmed=False):
+    def _check_inbox(self, data, confirmed=False, persona="butler"):
         service = self._get_service()
         if not service:
             return GmailResult(
@@ -146,31 +148,58 @@ class GmailAgent:
                 user_message="Gmail is not configured. Set up Google API credentials first.",
             )
 
+        unread_only = data.get("unread_only", False)
+        q = "is:unread" if unread_only else ""
+
         try:
-            results = service.users().messages().list(userId="me", maxResults=5, q="is:unread").execute()
+            results = service.users().messages().list(userId="me", maxResults=5, q=q).execute()
             messages = results.get("messages", [])
             if not messages:
+                msg = "You have no unread emails." if unread_only else "Your inbox is empty."
                 return GmailResult(
                     ok=True,
-                    user_message="You have no unread emails.",
+                    user_message=msg,
                     action="check",
                 )
 
-            unread_count = len(messages)
-            previews = []
-            for msg in messages[:3]:
-                msg_data = service.users().messages().get(userId="me", id=msg["id"], format="metadata", metadataHeaders=["From", "Subject"]).execute()
+            raw_emails = []
+            for msg in messages:
+                msg_data = service.users().messages().get(userId="me", id=msg["id"], format="full").execute()
                 headers = {h["name"]: h["value"] for h in msg_data.get("payload", {}).get("headers", [])}
                 sender = headers.get("From", "Unknown")
                 subject = headers.get("Subject", "(no subject)")
-                previews.append(f"From: {sender}, Subject: {subject}")
+                body = self._extract_body(msg_data.get("payload", {}))
+                raw_emails.append({"from": sender, "subject": subject, "body": body})
 
+            if self._summarize_client and self._summarize_client.available:
+                email_text = "\n\n---\n\n".join(f"From: {e['from']}\nSubject: {e['subject']}\nBody:\n{e['body']}" for e in raw_emails)
+                addr = "Sir" if persona != "friend" else "dude"
+                prompt = (
+                    f"You are a {persona} assistant named ATLAS. Address the user as '{addr}'. "
+                    "Read the emails below and give a spoken briefing. "
+                    "CRITICAL: Keep your response extremely brief. STRICT MAXIMUM of 2 sentences per email. "
+                    f"Example: '{addr}, you have a Google notification about sharing your account data — no action needed. "
+                    f"Next up, Slice confirmed your repayment went through successfully.'"
+                )
+                user_msg = email_text
+                summary = self._summarize_client.generate(prompt, user_msg)
+                return GmailResult(
+                    ok=True,
+                    user_message=summary,
+                    action="check",
+                    data={"count": len(messages)}
+                )
+
+            # fallback
+            previews = []
+            for e in raw_emails:
+                previews.append(f"From {e['from']} regarding {e['subject']}")
             preview_text = ". ".join(previews)
             return GmailResult(
                 ok=True,
-                user_message=f"You have {unread_count} unread emails. {preview_text}",
+                user_message=f"I found {len(messages)} emails. {preview_text}",
                 action="check",
-                data={"unread_count": unread_count, "previews": previews},
+                data={"count": len(messages)},
             )
 
         except Exception as e:
@@ -276,21 +305,55 @@ class GmailAgent:
 
     @staticmethod
     def _extract_body(payload):
-        body = ""
         if not payload:
-            return body
-        mime_type = payload.get("mimeType", "")
-        if mime_type == "text/plain" and payload.get("body", {}).get("data"):
-            data = payload["body"]["data"]
-            body = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
-        elif payload.get("parts"):
-            for part in payload["parts"]:
-                body += GmailAgent._extract_body(part)
-                if body.strip():
-                    break
-        return body.strip()
+            return ""
 
-    def _get_message(self, data, confirmed=False):
+        import base64
+        import re
+
+        def extract_parts(parts):
+            text_body = ""
+            html_body = ""
+            for part in parts:
+                mime_type = part.get("mimeType", "")
+                data = part.get("body", {}).get("data", "")
+                if mime_type == "text/plain" and data:
+                    text_body += base64.urlsafe_b64decode(data).decode('utf-8', errors='replace')
+                elif mime_type == "text/html" and data:
+                    html_body += base64.urlsafe_b64decode(data).decode('utf-8', errors='replace')
+                elif part.get("parts"):
+                    tb, hb = extract_parts(part.get("parts"))
+                    text_body += tb
+                    html_body += hb
+            return text_body, html_body
+
+        mime_type = payload.get("mimeType", "")
+        data = payload.get("body", {}).get("data", "")
+        
+        text_body, html_body = "", ""
+        if mime_type == "text/plain" and data:
+            text_body = base64.urlsafe_b64decode(data).decode('utf-8', errors='replace')
+        elif mime_type == "text/html" and data:
+            html_body = base64.urlsafe_b64decode(data).decode('utf-8', errors='replace')
+        elif payload.get("parts"):
+            text_body, html_body = extract_parts(payload.get("parts"))
+
+        if text_body.strip():
+            return text_body.strip()
+        
+        if html_body.strip():
+            # Strip HTML tags
+            clean_text = re.sub(r'<style.*?>.*?</style>', ' ', html_body, flags=re.DOTALL|re.IGNORECASE)
+            clean_text = re.sub(r'<script.*?>.*?</script>', ' ', clean_text, flags=re.DOTALL|re.IGNORECASE)
+            clean_text = re.sub(r'<[^>]+>', ' ', clean_text)
+            # Unescape basic entities
+            clean_text = clean_text.replace('&nbsp;', ' ').replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>')
+            clean_text = re.sub(r'\s+', ' ', clean_text).strip()
+            return clean_text
+
+        return ""
+
+    def _get_message(self, data, confirmed=False, persona="butler"):
         service = self._get_service()
         if not service:
             return GmailResult(ok=False, user_message="Gmail is not configured.")
@@ -322,11 +385,25 @@ class GmailAgent:
             thread_id = msg_data.get("threadId", "")
 
             body = self._extract_body(msg_data.get("payload", {}))
-            body = body[:1500]
+            
+            if self._summarize_client and self._summarize_client.available:
+                email_text = f"From: {sender}\nSubject: {subject}\nBody:\n{body}"
+                addr = "Sir" if persona != "friend" else "dude"
+                prompt = (
+                    f"You are a {persona} assistant named ATLAS. Address the user as '{addr}'. "
+                    "Give a spoken briefing of this email. "
+                    "CRITICAL: You must summarize it in a STRICT MAXIMUM of 2 sentences. "
+                    "Mention who it is from, the main point, and any action items."
+                )
+                read_out = self._summarize_client.generate(prompt, email_text)
+                user_msg = read_out
+            else:
+                body = body[:1500]
+                user_msg = f"Email from {sender}. Subject: {subject}. {body}" if body else f"Email from {sender}. Subject: {subject}."
 
             return GmailResult(
                 ok=True,
-                user_message=f"Email from {sender}. Subject: {subject}. {body}" if body else f"Email from {sender}. Subject: {subject}.",
+                user_message=user_msg,
                 action="get_message",
                 data={"from": from_addr, "sender": sender, "subject": subject, "body": body, "thread_id": thread_id, "msg_id": msg_id},
             )
@@ -397,7 +474,7 @@ class GmailAgent:
             logger.error(f"Gmail reply failed: {e}")
             return GmailResult(ok=False, user_message="Failed to send reply.")
 
-    def _summarize(self, data, confirmed=False):
+    def _summarize(self, data, confirmed=False, persona="butler"):
         service = self._get_service()
         if not service:
             return GmailResult(ok=False, user_message="Gmail is not configured.")
@@ -410,20 +487,25 @@ class GmailAgent:
 
             raw_emails = []
             for msg in messages:
-                msg_data = service.users().messages().get(userId="me", id=msg["id"], format="metadata", metadataHeaders=["From", "Subject"]).execute()
+                msg_data = service.users().messages().get(userId="me", id=msg["id"], format="full").execute()
                 headers = {h["name"]: h["value"] for h in msg_data.get("payload", {}).get("headers", [])}
+                body = self._extract_body(msg_data.get("payload", {}))
                 raw_emails.append({
                     "from": headers.get("From", "Unknown"),
                     "subject": headers.get("Subject", "(no subject)"),
+                    "body": body,
                 })
 
-            if self._llm_client and self._llm_client.available:
-                email_text = "\n".join(f"- From: {e['from']}, Subject: {e['subject']}" for e in raw_emails)
-                summary = self._llm_client.generate(
-                    "You are a helpful assistant that summarizes emails concisely for voice output. "
-                    "Give a brief 2-3 line summary of the key emails. Focus on who sent what.",
-                    f"Summarize these unread emails:\n{email_text}"
+            if self._summarize_client and self._summarize_client.available:
+                email_text = "\n\n---\n\n".join(f"From: {e['from']}\nSubject: {e['subject']}\nBody:\n{e['body']}" for e in raw_emails)
+                addr = "Sir" if persona != "friend" else "dude"
+                prompt = (
+                    f"You are a {persona} assistant named ATLAS. Address the user as '{addr}'. "
+                    "Summarize these unread emails for a spoken briefing. "
+                    "CRITICAL: STRICT MAXIMUM of 2 sentences per email. "
+                    "Mention the sender, key message, and any deadlines."
                 )
+                summary = self._summarize_client.generate(prompt, email_text)
                 return GmailResult(
                     ok=True,
                     user_message=summary,
@@ -504,7 +586,7 @@ class GmailAgent:
             logger.error(f"Gmail batch_modify failed: {e}")
             return GmailResult(ok=False, user_message="Failed to modify emails.")
 
-    def _urgent(self, data, confirmed=False):
+    def _urgent(self, data, confirmed=False, persona="butler"):
         service = self._get_service()
         if not service:
             return GmailResult(ok=False, user_message="Gmail is not configured.")
@@ -517,21 +599,25 @@ class GmailAgent:
 
             raw_emails = []
             for msg in messages:
-                msg_data = service.users().messages().get(userId="me", id=msg["id"], format="metadata", metadataHeaders=["From", "Subject"]).execute()
+                msg_data = service.users().messages().get(userId="me", id=msg["id"], format="full").execute()
                 headers = {h["name"]: h["value"] for h in msg_data.get("payload", {}).get("headers", [])}
+                body = self._extract_body(msg_data.get("payload", {}))
                 raw_emails.append({
                     "from": headers.get("From", "Unknown"),
                     "subject": headers.get("Subject", "(no subject)"),
+                    "body": body,
                 })
 
-            if self._llm_client and self._llm_client.available:
-                email_text = "\n".join(f"From: {e['from']}, Subject: {e['subject']}" for e in raw_emails)
-                result = self._llm_client.generate(
-                    "You are an email triage assistant. Review these unread emails and identify which ones are urgent or time-sensitive. "
-                    "Consider keywords like 'deadline', 'urgent', 'ASAP', 'meeting', 'review', 'action required', 'today', 'tomorrow'. "
-                    "Output a brief voice-friendly summary of only the urgent items, or say 'Nothing urgent.' if none are urgent.",
-                    f"Unread emails:\n{email_text}"
+            if self._summarize_client and self._summarize_client.available:
+                email_text = "\n\n---\n\n".join(f"From: {e['from']}\nSubject: {e['subject']}\nBody:\n{e['body']}" for e in raw_emails)
+                addr = "Sir" if persona != "friend" else "dude"
+                prompt = (
+                    f"You are a {persona} assistant named ATLAS. Address the user as '{addr}'. "
+                    "Triage these emails. Only mention urgent or time-sensitive items (deadlines, ASAP, meetings). "
+                    "CRITICAL: STRICT MAXIMUM of 2 sentences per urgent email. "
+                    "If nothing is urgent, just say 'Nothing urgent.'"
                 )
+                result = self._summarize_client.generate(prompt, email_text)
                 return GmailResult(
                     ok=True,
                     user_message=result,
