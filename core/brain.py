@@ -184,21 +184,34 @@ class GoogleAIStudioClient:
                 config=types.GenerateContentConfig(
                     system_instruction=sys_text,
                     temperature=0.7,
-                    max_output_tokens=2048,
+                    max_output_tokens=512,
                 ),
             )
             
-            # The SDK might return an empty string or None if generation is blocked or fails
-            text_val = response.text
-            if text_val:
-                return text_val.strip()
+            # Extract only non-thought text parts from the response
+            if response.candidates:
+                candidate = response.candidates[0]
+                finish_reason = str(candidate.finish_reason) if candidate.finish_reason else 'Unknown'
+                
+                if candidate.content and candidate.content.parts:
+                    # Filter out thought parts, keep only actual text
+                    text_parts = []
+                    for p in candidate.content.parts:
+                        if hasattr(p, 'thought') and p.thought:
+                            continue  # Skip thinking parts
+                        if hasattr(p, 'text') and p.text:
+                            text_parts.append(p.text)
+                    
+                    result = "".join(text_parts).strip()
+                    if result:
+                        if "MAX_TOKENS" in finish_reason:
+                            logger.warning(f"Google AI Studio partial response (finish_reason={finish_reason}), using partial text.")
+                        return result
+                
+                logger.warning(f"Google AI Studio returned no text. Finish reason: {finish_reason}")
+            else:
+                logger.warning("Google AI Studio returned no candidates.")
             
-            # If we got here, text is empty or None
-            finish_reason = str(response.candidates[0].finish_reason) if response.candidates else 'Unknown'
-            logger.warning(f"Google AI Studio returned no text. Finish reason: {finish_reason}")
-            
-            if "MAX_TOKENS" in finish_reason:
-                return "The summary was too long and got cut off."
             return "I couldn't generate a summary due to an API restriction or safety filter."
         except Exception as e:
             logger.error(f"Google AI Studio error: {e}")
@@ -333,6 +346,9 @@ class Brain:
                 logger.info("Cloud brain warmed up")
             except Exception as e:
                 logger.warning(f"Cloud brain warmup failed: {e}")
+        
+        # Clear the warmup pings from history so they don't confuse the LLM
+        self.clear_history()
         self._warmed_up = True
 
     def clear_history(self):

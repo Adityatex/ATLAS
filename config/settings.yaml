@@ -81,7 +81,7 @@ ollama:
 
 google_ai_studio:
   api_key: ""
-  model: "gemma-4-26b-a4b-it"
+  model: "gemini-3.1-flash-lite"
 
 hud:
   port: 8765

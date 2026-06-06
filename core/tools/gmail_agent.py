@@ -149,10 +149,10 @@ class GmailAgent:
             )
 
         unread_only = data.get("unread_only", False)
-        q = "is:unread" if unread_only else ""
+        q = "category:primary is:unread" if unread_only else "category:primary"
 
         try:
-            results = service.users().messages().list(userId="me", maxResults=5, q=q).execute()
+            results = service.users().messages().list(userId="me", maxResults=15, q=q, labelIds=["INBOX"]).execute()
             messages = results.get("messages", [])
             if not messages:
                 msg = "You have no unread emails." if unread_only else "Your inbox is empty."
@@ -163,7 +163,13 @@ class GmailAgent:
                 )
 
             raw_emails = []
+            seen_threads = set()
             for msg in messages:
+                if msg.get("threadId") in seen_threads:
+                    continue
+                seen_threads.add(msg.get("threadId"))
+                if len(raw_emails) >= 5:
+                    break
                 msg_data = service.users().messages().get(userId="me", id=msg["id"], format="full").execute()
                 headers = {h["name"]: h["value"] for h in msg_data.get("payload", {}).get("headers", [])}
                 sender = headers.get("From", "Unknown")
@@ -171,15 +177,17 @@ class GmailAgent:
                 body = self._extract_body(msg_data.get("payload", {}))
                 raw_emails.append({"from": sender, "subject": subject, "body": body})
 
+            raw_emails.reverse()
+
             if self._summarize_client and self._summarize_client.available:
-                email_text = "\n\n---\n\n".join(f"From: {e['from']}\nSubject: {e['subject']}\nBody:\n{e['body']}" for e in raw_emails)
+                email_text = "\n\n---\n\n".join(f"From: {e['from']}\nSubject: {e['subject']}\nBody:\n{e['body'][:300]}" for e in raw_emails)
                 addr = "Sir" if persona != "friend" else "dude"
                 prompt = (
-                    f"You are a {persona} assistant named ATLAS. Address the user as '{addr}'. "
-                    "Read the emails below and give a spoken briefing. "
-                    "CRITICAL: Keep your response extremely brief. STRICT MAXIMUM of 2 sentences per email. "
-                    f"Example: '{addr}, you have a Google notification about sharing your account data — no action needed. "
-                    f"Next up, Slice confirmed your repayment went through successfully.'"
+                    f"You are ATLAS, a {persona} assistant. Address the user as '{addr}'. "
+                    "Provide a brief spoken summary of the emails provided. "
+                    "CRITICAL RULE: You MUST provide exactly ONE concise line/sentence for EACH individual email in the exact order they appear. "
+                    "Do NOT group duplicates together. Treat every email as a separate line. "
+                    "Example: 'First, an email from X about Y. Next, an email from Z about W.'"
                 )
                 user_msg = email_text
                 summary = self._summarize_client.generate(prompt, user_msg)
@@ -208,6 +216,13 @@ class GmailAgent:
 
     def _prepare_send(self, data, confirmed=False):
         to = data.get("to", "")
+        if to:
+            # Auto-sanitize email from speech-to-text
+            to = to.replace(" ", "")
+            if "@" not in to:
+                to += "@gmail.com"
+            data["to"] = to
+            
         subject = data.get("subject", "")
         body = data.get("body", "")
 
@@ -284,7 +299,7 @@ class GmailAgent:
             return GmailResult(ok=False, user_message="Gmail is not configured.")
 
         try:
-            results = service.users().messages().list(userId="me", maxResults=5, q=query).execute()
+            results = service.users().messages().list(userId="me", maxResults=5, q=query, labelIds=["INBOX", "CATEGORY_PERSONAL"]).execute()
             messages = results.get("messages", [])
             if not messages:
                 return GmailResult(ok=True, user_message=f"No emails found for '{query}'.")
@@ -390,10 +405,10 @@ class GmailAgent:
                 email_text = f"From: {sender}\nSubject: {subject}\nBody:\n{body}"
                 addr = "Sir" if persona != "friend" else "dude"
                 prompt = (
-                    f"You are a {persona} assistant named ATLAS. Address the user as '{addr}'. "
-                    "Give a spoken briefing of this email. "
-                    "CRITICAL: You must summarize it in a STRICT MAXIMUM of 2 sentences. "
-                    "Mention who it is from, the main point, and any action items."
+                    f"You are ATLAS, a {persona} assistant. Address the user as '{addr}'. "
+                    "Provide a comprehensive spoken summary of this email. "
+                    "Do NOT limit yourself to 2 sentences. Ensure you capture all important context, details, and action items. "
+                    "Make it sound natural and easy to listen to."
                 )
                 read_out = self._summarize_client.generate(prompt, email_text)
                 user_msg = read_out
@@ -480,7 +495,7 @@ class GmailAgent:
             return GmailResult(ok=False, user_message="Gmail is not configured.")
 
         try:
-            results = service.users().messages().list(userId="me", maxResults=10, q="is:unread").execute()
+            results = service.users().messages().list(userId="me", maxResults=10, q="is:unread", labelIds=["INBOX", "CATEGORY_PERSONAL"]).execute()
             messages = results.get("messages", [])
             if not messages:
                 return GmailResult(ok=True, user_message="You have no unread emails to summarize.")
@@ -497,13 +512,14 @@ class GmailAgent:
                 })
 
             if self._summarize_client and self._summarize_client.available:
-                email_text = "\n\n---\n\n".join(f"From: {e['from']}\nSubject: {e['subject']}\nBody:\n{e['body']}" for e in raw_emails)
+                email_text = "\n\n---\n\n".join(f"From: {e['from']}\nSubject: {e['subject']}\nBody:\n{e['body'][:300]}" for e in raw_emails)
                 addr = "Sir" if persona != "friend" else "dude"
                 prompt = (
-                    f"You are a {persona} assistant named ATLAS. Address the user as '{addr}'. "
-                    "Summarize these unread emails for a spoken briefing. "
-                    "CRITICAL: STRICT MAXIMUM of 2 sentences per email. "
-                    "Mention the sender, key message, and any deadlines."
+                    f"You are ATLAS, a {persona} assistant. Address the user as '{addr}'. "
+                    "Provide a brief spoken summary of these unread emails. "
+                    "CRITICAL RULE: You MUST provide exactly ONE concise line/sentence for EACH individual email in the exact order they appear. "
+                    "Do NOT group duplicates together. Treat every email as a separate line. "
+                    "Focus strictly on the sender and the key message."
                 )
                 summary = self._summarize_client.generate(prompt, email_text)
                 return GmailResult(
@@ -592,7 +608,7 @@ class GmailAgent:
             return GmailResult(ok=False, user_message="Gmail is not configured.")
 
         try:
-            results = service.users().messages().list(userId="me", maxResults=15, q="is:unread").execute()
+            results = service.users().messages().list(userId="me", maxResults=15, q="is:unread", labelIds=["INBOX", "CATEGORY_PERSONAL"]).execute()
             messages = results.get("messages", [])
             if not messages:
                 return GmailResult(ok=True, user_message="You have no unread emails. Nothing urgent.")
@@ -609,13 +625,13 @@ class GmailAgent:
                 })
 
             if self._summarize_client and self._summarize_client.available:
-                email_text = "\n\n---\n\n".join(f"From: {e['from']}\nSubject: {e['subject']}\nBody:\n{e['body']}" for e in raw_emails)
+                email_text = "\n\n---\n\n".join(f"From: {e['from']}\nSubject: {e['subject']}\nBody:\n{e['body'][:300]}" for e in raw_emails)
                 addr = "Sir" if persona != "friend" else "dude"
                 prompt = (
-                    f"You are a {persona} assistant named ATLAS. Address the user as '{addr}'. "
-                    "Triage these emails. Only mention urgent or time-sensitive items (deadlines, ASAP, meetings). "
-                    "CRITICAL: STRICT MAXIMUM of 2 sentences per urgent email. "
-                    "If nothing is urgent, just say 'Nothing urgent.'"
+                    f"You are ATLAS, a {persona} assistant. Address the user as '{addr}'. "
+                    "Triage these emails. Your goal is to briefly report ONLY urgent or time-sensitive items. "
+                    "Group related urgent items concisely. "
+                    "Maximum 2 sentences per urgent topic. If absolutely nothing is urgent, just reply: 'Nothing urgent.'"
                 )
                 result = self._summarize_client.generate(prompt, email_text)
                 return GmailResult(
