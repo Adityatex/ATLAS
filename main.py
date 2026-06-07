@@ -85,6 +85,7 @@ class AtlasCore:
         self.files = FilesystemAgent()
         self.whatsapp = WhatsAppAgent()
         self.gmail = GmailAgent(llm_client=self.brain.cloud_client, summarize_client=self.brain.gemma_client)
+        self.gmail.core = self
         self.calendar = CalendarAgent(llm_client=self.brain.cloud_client)
         self.tasks = TasksAgent(llm_client=self.brain.cloud_client)
         self.youtube_agent = YouTubeAgent()
@@ -208,6 +209,11 @@ class AtlasCore:
         cleaned = (text or "").strip()
         if not cleaned: return
         logger.info(f"Input received from {source}: {cleaned}")
+        
+        active_session = self.get_active_email_session()
+        if active_session:
+            self._handle_email_composition_input(cleaned, source)
+            return
         
         normalized = re.sub(r"[^\w\s]", "", cleaned).strip().lower()
 
@@ -497,12 +503,12 @@ class AtlasCore:
         browser_intents = {
             Intent.YOUTUBE_PLAY.value, Intent.YOUTUBE_SEARCH.value, Intent.GMAIL_CHECK.value,
             Intent.GMAIL_SEND.value, Intent.GMAIL_GET_MESSAGE.value, Intent.GMAIL_REPLY.value,
-            Intent.GMAIL_SUMMARIZE.value, Intent.GMAIL_BATCH_MODIFY.value, Intent.GMAIL_URGENT.value,
+            Intent.GMAIL_BATCH_MODIFY.value, Intent.GMAIL_URGENT.value,
             Intent.BROWSER_SEARCH.value, Intent.BROWSER_OPEN_URL.value,
             Intent.BROWSER_EXTRACT.value,
         }
         custom_filler_intents = {
-            Intent.GMAIL_SUMMARIZE.value, Intent.GMAIL_URGENT.value, 
+            Intent.GMAIL_URGENT.value, 
             Intent.GMAIL_GET_MESSAGE.value, Intent.GMAIL_CHECK.value
         }
         if intent in browser_intents:
@@ -597,7 +603,7 @@ class AtlasCore:
             TaskDispatcher.process_youtube_task(self, text, stop_event=stop_event, data_override=payload)
             return True
 
-        if intent in (Intent.GMAIL_CHECK.value, Intent.GMAIL_SEND.value, Intent.GMAIL_GET_MESSAGE.value, Intent.GMAIL_REPLY.value, Intent.GMAIL_SUMMARIZE.value, Intent.GMAIL_BATCH_MODIFY.value, Intent.GMAIL_URGENT.value):
+        if intent in (Intent.GMAIL_CHECK.value, Intent.GMAIL_SEND.value, Intent.GMAIL_GET_MESSAGE.value, Intent.GMAIL_REPLY.value, Intent.GMAIL_BATCH_MODIFY.value, Intent.GMAIL_URGENT.value):
             payload = dict(data)
             if intent == Intent.GMAIL_CHECK.value:
                 payload.setdefault("action", "check")
@@ -611,14 +617,12 @@ class AtlasCore:
                 payload.setdefault("action", "reply")
                 if self.active_context and self.active_context.get("data", {}).get("thread_id"):
                     payload.setdefault("thread_id", self.active_context["data"]["thread_id"])
-            if intent == Intent.GMAIL_SUMMARIZE.value:
-                payload.setdefault("action", "summarize")
             if intent == Intent.GMAIL_BATCH_MODIFY.value:
                 payload.setdefault("action", "batch_modify")
             if intent == Intent.GMAIL_URGENT.value:
                 payload.setdefault("action", "urgent")
                 
-            if intent in (Intent.GMAIL_SUMMARIZE.value, Intent.GMAIL_URGENT.value, Intent.GMAIL_GET_MESSAGE.value, Intent.GMAIL_CHECK.value):
+            if intent in (Intent.GMAIL_URGENT.value, Intent.GMAIL_GET_MESSAGE.value, Intent.GMAIL_CHECK.value):
                 self.speaker.speak_async("Reading your email..." if intent == Intent.GMAIL_GET_MESSAGE.value else "Checking your emails...")
                 
             TaskDispatcher.process_gmail_task(self, text, stop_event=stop_event, data_override=payload or None)
@@ -881,5 +885,192 @@ class AtlasCore:
             logger.info(f"AI search mode toggled to {enabled}")
         except Exception as e:
             logger.error(f"Failed to save AI mode to settings: {e}")
+
+    def get_active_email_session(self):
+        from core.composition_sessions import SessionManager
+        session = SessionManager().get_active_session()
+        if session:
+            return session.to_dict()
+        return None
+
+    def update_active_email_session(self, data):
+        from core.composition_sessions import SessionManager
+        session_mgr = SessionManager()
+        for field in ["recipient", "sender", "subject", "body"]:
+            if field in data:
+                session_mgr.update_field(field, data[field], modified_by="ui")
+
+    def commit_active_email_session_action(self, action, instruction=None):
+        from core.composition_sessions import SessionManager
+        session_mgr = SessionManager()
+        session = session_mgr.get_active_session()
+        if not session:
+            return
+
+        action_upper = action.upper()
+        if action_upper == "SEND" or action_upper == "COMMIT_SEND":
+            recipient = session.recipient.strip()
+            if not recipient or "@" not in recipient:
+                self.speaker.speak("The recipient email address appears to be invalid. Please check and try again.")
+                return
+
+            self.speaker.speak_async("Sending email...")
+            ok, msg = self.gmail.send_email_from_session(session)
+            if ok:
+                session.status = "sent"
+                self.speaker.speak("Email sent.")
+                self._learn_from_session(session)
+                session_mgr.destroy_session()
+                self.active_context = None
+                self.pending_input_task = None
+            else:
+                self.speaker.speak(f"Failed to send email. {msg}")
+
+        elif action_upper == "DRAFT" or action_upper == "COMMIT_DRAFT" or action_upper == "SAVE_DRAFT":
+            self.speaker.speak_async("Saving draft...")
+            ok, msg = self.gmail.save_draft_from_session(session)
+            if ok:
+                session.status = "draft"
+                self.speaker.speak("Saved to drafts.")
+                self._learn_from_session(session)
+                session_mgr.destroy_session()
+                self.active_context = None
+                self.pending_input_task = None
+            else:
+                self.speaker.speak(f"Failed to save draft. {msg}")
+
+        elif action_upper == "DISCARD" or action_upper == "COMMIT_DISCARD" or action_upper == "ABORT":
+            self.speaker.speak("Discarded.")
+            session_mgr.destroy_session()
+            self.active_context = None
+            self.pending_input_task = None
+
+        elif action_upper == "REGENERATE":
+            session.regenerate_count += 1
+            user_name = self.config.get("system", {}).get("user_name", "Aditya")
+            self.speaker.speak_async("Regenerating email content...")
+
+            from core.email_composer import EmailComposer
+            composer = EmailComposer(self.brain)
+
+            new_subject, new_body = composer.compose(
+                recipient_name=session.recipient,
+                user_name=user_name,
+                context_info=session.context_info,
+                details=session.details,
+                previous_body=session.body,
+                previous_subject=session.subject,
+                instruction=instruction or "make it better"
+            )
+            session.subject = new_subject
+            session.body = new_body
+            self.speaker.speak("Preview updated.")
+
+        elif action_upper == "APPEND" or action_upper == "VOICE_APPEND":
+            self.speaker.speak("What would you like to add?")
+            self._start_hot_mic_listening()
+
+    def _handle_email_composition_input(self, cleaned, source):
+        from core.composition_sessions import SessionManager
+        session_mgr = SessionManager()
+        session = session_mgr.get_active_session()
+        if not session:
+            return
+
+        normalized = cleaned.lower().strip()
+
+        send_match = re.match(r"^(send|send it|send the email|yes send)", normalized)
+        discard_match = re.match(r"^(discard|abort|delete|cancel|forget it)", normalized)
+        draft_match = re.match(r"^(save as draft|draft it|save draft)", normalized)
+
+        edit_match = re.match(
+            r"^(?:change|edit|update|make)\s+(?:the\s+)?(subject|body|recipient|to|from|sender)\s+(?:to|is)\s+(.+)$",
+            normalized
+        )
+
+        regen_match = re.match(
+            r"^(regenerate|rewrite|make it more formal|make it casual|make it shorter|make it longer|shorter|longer|more formal|more casual)$",
+            normalized
+        )
+
+        append_match = re.match(r"^(?:add|append|also mention)\s+(.+)$", normalized)
+
+        if send_match:
+            self.commit_active_email_session_action("SEND")
+        elif discard_match:
+            self.commit_active_email_session_action("DISCARD")
+        elif draft_match:
+            self.commit_active_email_session_action("DRAFT")
+        elif edit_match:
+            field = edit_match.group(1).strip()
+            if field == "to":
+                field = "recipient"
+            elif field == "from":
+                field = "sender"
+            val = edit_match.group(2).strip()
+
+            if field == "recipient":
+                val = val.replace(" ", "")
+                if "@" not in val:
+                    val += "@gmail.com"
+
+            session_mgr.update_field(field, val, modified_by="voice")
+            self.speaker.speak(f"{field.capitalize()} updated.")
+        elif regen_match:
+            instruction = regen_match.group(1).strip()
+            self.commit_active_email_session_action("REGENERATE", instruction=instruction)
+        elif append_match:
+            append_text = append_match.group(1).strip()
+            new_body = session.body.strip() + "\n" + append_text
+            session_mgr.update_field("body", new_body, modified_by="voice")
+            self.speaker.speak("Added to email body.")
+        else:
+            recipient_name = session.recipient.split("@")[0]
+            self.speaker.speak(f"We're still working on the email to {recipient_name}. Did you want to send it, edit it, or discard it?")
+
+    def resolve_recipient_email(self, recipient_raw):
+        name_clean = recipient_raw.strip().lower()
+        if "@" in name_clean:
+            return name_clean
+
+        memories = self.memory.search(name_clean, collection="facts", limit=5)
+        for mem in memories:
+            email_match = re.search(r'[\w\.-]+@[\w\.-]+\.\w+', mem)
+            if email_match:
+                logger.info(f"Resolved recipient email '{email_match.group(0)}' from memory: {mem}")
+                return email_match.group(0)
+
+        sanitized = re.sub(r'\s+', '', name_clean)
+        return f"{sanitized}@gmail.com"
+
+    def _learn_from_session(self, session):
+        try:
+            recipient = session.recipient
+            context_info = session.context_info
+
+            memories = self.memory.search(recipient, collection="facts", limit=1)
+            if not memories:
+                fact = f"Contact: {recipient} is associated with {context_info or 'email conversations'}."
+                self.memory.save_fact(fact, importance=4)
+                logger.info(f"Learned new contact fact: {fact}")
+
+            if "omx technologies" in context_info.lower() or "omx" in context_info.lower():
+                fact = f"OMX Technologies is associated with contact {recipient}."
+                self.memory.save_fact(fact, importance=4)
+                logger.info(f"Learned company mapping: {fact}")
+
+            if session.regenerate_count >= 3:
+                fact = f"Procedural preference: For email templates regarding {context_info or 'general topics'}, user prefers a modified format."
+                self.memory.save_fact(fact, importance=3)
+                logger.info(f"Learned tone preference fact: {fact}")
+
+            orig = session.original_body.strip()
+            final = session.body.strip()
+            if orig and final and orig != final:
+                fact = f"Preference hint: When writing emails about {context_info or 'topics'}, user prefers to make edits like: {final[:100]}..."
+                self.memory.save_fact(fact, importance=3)
+                logger.info(f"Learned email preference hint from corrections.")
+        except Exception as e:
+            logger.error(f"Error learning from email session: {e}")
 
 if __name__ == "__main__": AtlasCore().start()

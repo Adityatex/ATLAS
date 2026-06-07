@@ -29,7 +29,6 @@ class Intent(Enum):
     GMAIL_SEND = "gmail_send"
     GMAIL_GET_MESSAGE = "gmail_get_message"
     GMAIL_REPLY = "gmail_reply"
-    GMAIL_SUMMARIZE = "gmail_summarize"
     GMAIL_BATCH_MODIFY = "gmail_batch_modify"
     GMAIL_URGENT = "gmail_urgent"
     CALENDAR_LIST = "calendar_list"
@@ -98,7 +97,6 @@ LOCAL_TOOL_INTENTS = {
     Intent.GMAIL_SEND,
     Intent.GMAIL_GET_MESSAGE,
     Intent.GMAIL_REPLY,
-    Intent.GMAIL_SUMMARIZE,
     Intent.GMAIL_BATCH_MODIFY,
     Intent.GMAIL_URGENT,
     Intent.CALENDAR_LIST,
@@ -264,13 +262,13 @@ class OllamaToolRouter:
         elif domain == "communication":
             tools = [
                 "- whatsapp_send: WhatsApp message. data={\"action\":\"send\", \"recipient\": contact/person, \"message\": exact message body}\n",
-                "- gmail_check: check email. data={}\n",
+                "- gmail_check: general inbox: list recent emails or check for unread. data={\"unread_only\": optional bool}\n",
                 "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n",
                 "- gmail_get_message: read a specific email from a sender. data={\"from\": sender name}\n",
                 "- gmail_reply: reply to an email. data={\"body\": reply text}\n",
-                "- gmail_summarize: summarize unread emails. data={}\n",
+                
                 "- gmail_batch_modify: archive, trash, or mark emails read/unread. data={\"query\": search term, \"batch_action\": \"archive|trash|mark_read|mark_unread\"}\n",
-                "- gmail_urgent: check for urgent/time-sensitive emails. data={}\n",
+                "- gmail_urgent: urgent triage: report ONLY time-sensitive/urgent items needing immediate attention. NOT for general or unread checks.\n",
                 "- calendar_list: list calendar events. data={\"period\": \"today|tomorrow|week|morning|afternoon|evening\"}\n",
                 "- calendar_create: create a calendar event. data={\"summary\": string, \"date\": string, \"time\": string, \"duration_minutes\": int, \"attendees\": [string], \"recurrence\": [string]}\n",
                 "- calendar_freebusy: find a free time slot. data={\"period\": \"afternoon|morning|evening|today|tomorrow\", \"duration_minutes\": int}\n",
@@ -286,9 +284,11 @@ class OllamaToolRouter:
                 "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
                 "- For 'read email from X', use gmail_get_message with data={\"from\": person name}.\n",
                 "- For 'reply to that email', use gmail_reply with data={\"body\": reply text}.\n",
-                "- For 'summarize my emails', use gmail_summarize.\n",
+                
                 "- For 'archive newsletters' or 'delete spam', use gmail_batch_modify with appropriate query and batch_action.\n",
-                "- For 'anything urgent?', use gmail_urgent.\n",
+                "- For 'check my inbox', 'any new emails', 'any unread', 'are there any unread emails', use gmail_check. For unread requests, set data={\"unread_only\": true}.\n",
+                "- For 'anything urgent?', 'any urgent emails', 'triage', use gmail_urgent.\n",
+                "- WARNING: 'unread' is NOT 'urgent'. Only use gmail_urgent when the user explicitly asks about urgent/time-sensitive items, not for general or unread checks.\n",
                 "- For 'what's on my calendar today/tomorrow/this week', use calendar_list with appropriate period.\n",
                 "- For 'schedule a meeting/event/call/reminder', use calendar_create. Extract the event title, date/time, duration, and optional attendees.\n",
                 "- For 'find me a free slot', use calendar_freebusy. Extract the period and optional duration.\n",
@@ -463,13 +463,13 @@ class GroqToolRouter(OllamaToolRouter):
         elif domain == "communication":
             tools = [
                 "- whatsapp_send: WhatsApp message. data={\"action\":\"send\", \"recipient\": contact/person, \"message\": exact message body}\n",
-                "- gmail_check: check email. data={}\n",
+                "- gmail_check: general inbox: list recent emails or check for unread. data={\"unread_only\": optional bool}\n",
                 "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n",
                 "- gmail_get_message: read a specific email from a sender. data={\"from\": sender name}\n",
                 "- gmail_reply: reply to an email. data={\"body\": reply text}\n",
-                "- gmail_summarize: summarize unread emails. data={}\n",
+                
                 "- gmail_batch_modify: archive, trash, or mark emails read/unread. data={\"query\": search term, \"batch_action\": \"archive|trash|mark_read|mark_unread\"}\n",
-                "- gmail_urgent: check for urgent/time-sensitive emails. data={}\n",
+                "- gmail_urgent: urgent triage: report ONLY time-sensitive/urgent items needing immediate attention. NOT for general or unread checks.\n",
                 "- calendar_list: list calendar events. data={\"period\": \"today|tomorrow|week|morning|afternoon|evening\"}\n",
                 "- calendar_create: create a calendar event. data={\"summary\": string, \"date\": string, \"time\": string, \"duration_minutes\": int, \"attendees\": [string], \"recurrence\": [string]}\n",
                 "- calendar_freebusy: find a free time slot. data={\"period\": \"afternoon|morning|evening|today|tomorrow\", \"duration_minutes\": int}\n",
@@ -485,9 +485,11 @@ class GroqToolRouter(OllamaToolRouter):
                 "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
                 "- For 'read email from X', use gmail_get_message with data={\"from\": person name}.\n",
                 "- For 'reply to that email', use gmail_reply with data={\"body\": reply text}.\n",
-                "- For 'summarize my emails', use gmail_summarize.\n",
+                
                 "- For 'archive newsletters' or 'delete spam', use gmail_batch_modify with appropriate query and batch_action.\n",
-                "- For 'anything urgent?', use gmail_urgent.\n",
+                "- For 'check my inbox', 'any new emails', 'any unread', 'are there any unread emails', use gmail_check. For unread requests, set data={\"unread_only\": true}.\n",
+                "- For 'anything urgent?', 'any urgent emails', 'triage', use gmail_urgent.\n",
+                "- WARNING: 'unread' is NOT 'urgent'. Only use gmail_urgent when the user explicitly asks about urgent/time-sensitive items, not for general or unread checks.\n",
                 "- For 'what's on my calendar today/tomorrow/this week', use calendar_list with appropriate period.\n",
                 "- For 'schedule a meeting/event/call/reminder', use calendar_create. Extract the event title, date/time, duration, and optional attendees.\n",
                 "- For 'find me a free slot', use calendar_freebusy. Extract the period and optional duration.\n",
@@ -980,10 +982,11 @@ class IntentRouter:
                 tool="gmail_urgent",
             ),
             KeywordRule(
-                "gmail_summarize",
-                [r"^\s*summarize\s+(?:my\s+)?(?:unread\s+)?(?:emails?|inbox)\s*[.!?]*$"],
-                Intent.GMAIL_SUMMARIZE,
-                tool="gmail_summarize",
+                "gmail_check_unread",
+                [r"^\s*(?:are\s+there\s+any\s+unread\s+(?:emails?|mail)|(?:any|some)\s+unread\s+(?:emails?|mail)|do\s+i\s+have\s+any\s+unread\s+(?:emails?|mail)|show\s+(?:me\s+)?(?:my\s+)?unread\s+(?:emails?|mail)|check\s+(?:my\s+)?unread\s+(?:emails?|mail))\s*[.!?]*$"],
+                Intent.GMAIL_CHECK,
+                tool="gmail_check",
+                data={"unread_only": True},
             ),
             KeywordRule(
                 "gmail_read_email",

@@ -194,6 +194,7 @@ class HudBridge:
                 "pendingAction": self._pending_action,
                 "recentEvents": list(self._recent_events),
                 "persona": self._core.persona.current if hasattr(self._core, "persona") else "butler",
+                "emailSession": self._core.get_active_email_session() if hasattr(self._core, "get_active_email_session") else None,
             }
 
     def _run_server(self):
@@ -261,6 +262,18 @@ class HudBridge:
                             threading.Thread(
                                 target=self.bridge.on_deny, daemon=True
                             ).start()
+                        self._send_json(self.bridge._get_state())
+
+                    elif parsed.path == "/api/email-session/update":
+                        if hasattr(self.bridge._core, "update_active_email_session"):
+                            self.bridge._core.update_active_email_session(body)
+                        self._send_json(self.bridge._get_state())
+
+                    elif parsed.path == "/api/email-session/action":
+                        action = body.get("action", "")
+                        instruction = body.get("instruction", "")
+                        if hasattr(self.bridge._core, "commit_active_email_session_action"):
+                            self.bridge._core.commit_active_email_session_action(action, instruction)
                         self._send_json(self.bridge._get_state())
 
                     else:

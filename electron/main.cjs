@@ -223,6 +223,22 @@ app.whenReady().then(() => {
     }
   });
 
+  ipcMain.handle('hud:update-email-session', async (_event, sessionData) => {
+    try {
+      return await requestJson('POST', '/api/email-session/update', sessionData);
+    } catch (error) {
+      return defaultState('disconnected');
+    }
+  });
+
+  ipcMain.handle('hud:commit-email-action', async (_event, action, instruction) => {
+    try {
+      return await requestJson('POST', '/api/email-session/action', { action, instruction });
+    } catch (error) {
+      return defaultState('disconnected');
+    }
+  });
+
   createWindow();
   globalShortcut.register('Control+Shift+Space', summonHud);
   syncState();

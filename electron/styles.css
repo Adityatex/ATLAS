@@ -508,3 +508,236 @@ body.atlas-ui {
     opacity: 1;
     filter: drop-shadow(0 0 8px var(--accent-cyan));
 }
+
+/* Email Composition Overlay & Card */
+.email-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 1000;
+    background: rgba(5, 10, 15, 0.65);
+    backdrop-filter: blur(12px);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 40px;
+}
+
+.email-card {
+    width: 600px;
+    max-width: 90%;
+    background: rgba(15, 25, 35, 0.85);
+    border: 2px solid var(--panel-border);
+    border-radius: 24px;
+    padding: 24px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6), 0 0 30px rgba(0, 212, 255, 0.15);
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    position: relative;
+    backdrop-filter: blur(20px);
+    transition: all 0.3s ease;
+}
+
+.email-card.unsaved-edits {
+    border-color: rgba(255, 165, 0, 0.7);
+    animation: amberPulse 2s infinite alternate;
+}
+
+@keyframes amberPulse {
+    0% { box-shadow: 0 0 15px rgba(255, 165, 0, 0.2); }
+    100% { box-shadow: 0 0 25px rgba(255, 165, 0, 0.5); }
+}
+
+.email-card.sent-success {
+    border-color: rgba(68, 255, 68, 0.8);
+    animation: greenFlash 1s ease-out;
+}
+
+@keyframes greenFlash {
+    0% { box-shadow: 0 0 30px rgba(68, 255, 68, 0.8); }
+    100% { box-shadow: 0 0 10px rgba(68, 255, 68, 0.2); }
+}
+
+.email-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    padding-bottom: 12px;
+}
+
+.email-card-header .card-title {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--accent-cyan);
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-logo);
+}
+
+.email-card-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.field-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.field-row label {
+    width: 80px;
+    font-size: 13px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.7);
+}
+
+.input-wrapper {
+    flex: 1;
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.email-input {
+    width: 100%;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 13px;
+    color: var(--soft-white);
+    outline: none;
+    transition: 0.2s;
+}
+
+.email-input:focus {
+    border-color: var(--accent-cyan);
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.email-input.invalid-field {
+    border-color: var(--danger-red);
+    box-shadow: 0 0 10px rgba(255, 68, 68, 0.3);
+}
+
+.edit-icon {
+    position: absolute;
+    right: 12px;
+    opacity: 0.3;
+    font-size: 11px;
+}
+
+.email-card-body {
+    flex: 1;
+    min-height: 180px;
+    display: flex;
+}
+
+.email-textarea {
+    width: 100%;
+    flex: 1;
+    min-height: 180px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 12px;
+    padding: 12px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--soft-white);
+    outline: none;
+    resize: none;
+    transition: 0.2s;
+    font-family: var(--font-primary);
+}
+
+.email-textarea:focus {
+    border-color: var(--accent-cyan);
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.email-card-actions-middle {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+}
+
+.action-btn-mid {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 10px;
+    padding: 8px 16px;
+    font-size: 12px;
+    color: var(--soft-white);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    transition: 0.2s;
+}
+
+.action-btn-mid:hover {
+    background: rgba(0, 212, 255, 0.1);
+    border-color: rgba(0, 212, 255, 0.3);
+    color: var(--accent-cyan);
+}
+
+.email-card-footer {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    padding-top: 16px;
+    margin-top: 8px;
+}
+
+.card-btn {
+    flex: 1;
+    border: none;
+    border-radius: 12px;
+    padding: 12px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition: 0.2s;
+}
+
+.send-btn {
+    background: var(--accent-cyan);
+    color: #050a0f;
+}
+
+.send-btn:hover {
+    background: #00b4df;
+    box-shadow: 0 0 15px rgba(0, 212, 255, 0.3);
+}
+
+.draft-btn {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--soft-white);
+}
+
+.draft-btn:hover {
+    background: rgba(255, 255, 255, 0.15);
+}
+
+.discard-btn {
+    background: rgba(255, 68, 68, 0.15);
+    border: 1px solid rgba(255, 68, 68, 0.3);
+    color: #ff8888;
+}
+
+.discard-btn:hover {
+    background: rgba(255, 68, 68, 0.3);
+    box-shadow: 0 0 15px rgba(255, 68, 68, 0.2);
+}

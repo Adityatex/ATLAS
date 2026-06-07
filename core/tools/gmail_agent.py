@@ -49,6 +49,54 @@ class GmailAgent:
             return self._check_inbox(data, confirmed, persona)
 
         if action == "send":
+            if hasattr(self, "core") and self.core:
+                from core.composition_sessions import SessionManager
+                session_mgr = SessionManager()
+                active = session_mgr.get_active_session()
+                if not active:
+                    # Resolve recipient address
+                    recipient_raw = data.get("to") or data.get("recipient") or ""
+                    if not recipient_raw:
+                        m = re.search(r"(?:to|email|mail)\s+([a-zA-Z0-9_\-\.]+)", text, re.IGNORECASE)
+                        recipient_raw = m.group(1) if m else "recipient"
+                    
+                    recipient_email = self.core.resolve_recipient_email(recipient_raw)
+                    primary_email = self.get_primary_email()
+                    user_name = self.core.config.get("system", {}).get("user_name", "Aditya")
+                    
+                    from core.email_composer import EmailComposer
+                    composer = EmailComposer(self.core.brain)
+                    
+                    context_info = text
+                    details = text
+                    if data.get("body"):
+                        details += f" (Message body provided: {data['body']})"
+                    
+                    subject, body = composer.compose(
+                        recipient_name=recipient_raw,
+                        user_name=user_name,
+                        context_info=context_info,
+                        details=details
+                    )
+                    
+                    session = session_mgr.create_session(
+                        recipient=recipient_email,
+                        sender=primary_email,
+                        subject=subject,
+                        body=body,
+                        context_info=text,
+                        details=details
+                    )
+                    
+                    self.core.speaker.speak_async("I've generated a draft. You can preview and edit it on the screen.")
+                    return GmailResult(
+                        ok=True,
+                        user_message="Previewing email draft on screen.",
+                        action="send",
+                        data=session.to_dict(),
+                        requires_input=True,
+                        input_prompt=""
+                    )
             return self._prepare_send(data, confirmed)
 
         if action == "search":
@@ -60,9 +108,6 @@ class GmailAgent:
 
         if action == "reply":
             return self._reply(data, confirmed)
-
-        if action == "summarize":
-            return self._summarize(data, confirmed, persona)
 
         if action == "batch_modify":
             return self._batch_modify(data, confirmed)
@@ -78,10 +123,6 @@ class GmailAgent:
         # urgent / triage
         if re.search(r"\b(?:urgent|anything urgent|what'?s? urgent|triage|priority)\b", lower):
             return {"action": "urgent"}
-
-        # summarize unread
-        if re.search(r"\bsummarize\s+(?:my\s+)?(?:unread\s+)?emails?\b", lower):
-            return {"action": "summarize"}
 
         # reply
         m = re.search(r"reply\s+to\s+(?:that|this|the|an?\s+)email\s*(?:saying\s+(.+?))?$", text, re.IGNORECASE)
@@ -185,9 +226,9 @@ class GmailAgent:
                 prompt = (
                     f"You are ATLAS, a {persona} assistant. Address the user as '{addr}'. "
                     "Provide a brief spoken summary of the emails provided. "
-                    "CRITICAL RULE: You MUST provide exactly ONE concise line/sentence for EACH individual email in the exact order they appear. "
-                    "Do NOT group duplicates together. Treat every email as a separate line. "
-                    "Example: 'First, an email from X about Y. Next, an email from Z about W.'"
+                    "CRITICAL RULE: Summarize duplicate or highly related emails together into a single 1-line summary. "
+                    "For other unique emails, provide exactly ONE concise line/sentence each. "
+                    "Example: 'First, you have three emails from X about Y. Next, an email from Z about W.'"
                 )
                 user_msg = email_text
                 summary = self._summarize_client.generate(prompt, user_msg)
@@ -489,58 +530,6 @@ class GmailAgent:
             logger.error(f"Gmail reply failed: {e}")
             return GmailResult(ok=False, user_message="Failed to send reply.")
 
-    def _summarize(self, data, confirmed=False, persona="butler"):
-        service = self._get_service()
-        if not service:
-            return GmailResult(ok=False, user_message="Gmail is not configured.")
-
-        try:
-            results = service.users().messages().list(userId="me", maxResults=10, q="is:unread", labelIds=["INBOX", "CATEGORY_PERSONAL"]).execute()
-            messages = results.get("messages", [])
-            if not messages:
-                return GmailResult(ok=True, user_message="You have no unread emails to summarize.")
-
-            raw_emails = []
-            for msg in messages:
-                msg_data = service.users().messages().get(userId="me", id=msg["id"], format="full").execute()
-                headers = {h["name"]: h["value"] for h in msg_data.get("payload", {}).get("headers", [])}
-                body = self._extract_body(msg_data.get("payload", {}))
-                raw_emails.append({
-                    "from": headers.get("From", "Unknown"),
-                    "subject": headers.get("Subject", "(no subject)"),
-                    "body": body,
-                })
-
-            if self._summarize_client and self._summarize_client.available:
-                email_text = "\n\n---\n\n".join(f"From: {e['from']}\nSubject: {e['subject']}\nBody:\n{e['body'][:300]}" for e in raw_emails)
-                addr = "Sir" if persona != "friend" else "dude"
-                prompt = (
-                    f"You are ATLAS, a {persona} assistant. Address the user as '{addr}'. "
-                    "Provide a brief spoken summary of these unread emails. "
-                    "CRITICAL RULE: You MUST provide exactly ONE concise line/sentence for EACH individual email in the exact order they appear. "
-                    "Do NOT group duplicates together. Treat every email as a separate line. "
-                    "Focus strictly on the sender and the key message."
-                )
-                summary = self._summarize_client.generate(prompt, email_text)
-                return GmailResult(
-                    ok=True,
-                    user_message=summary,
-                    action="summarize",
-                    data={"emails": raw_emails, "count": len(messages)},
-                )
-
-            preview_text = ". ".join(f"From {e['from']}: {e['subject']}" for e in raw_emails)
-            return GmailResult(
-                ok=True,
-                user_message=f"You have {len(messages)} unread emails. {preview_text}",
-                action="summarize",
-                data={"emails": raw_emails, "count": len(messages)},
-            )
-
-        except Exception as e:
-            logger.error(f"Gmail summarize failed: {e}")
-            return GmailResult(ok=False, user_message="I couldn't summarize your emails.")
-
     def _batch_modify(self, data, confirmed=False):
         service = self._get_service()
         if not service:
@@ -686,3 +675,52 @@ class GmailAgent:
         except Exception as e:
             logger.error(f"Gmail auth error: {e}")
             return None
+
+    def get_primary_email(self):
+        service = self._get_service()
+        if not service:
+            return "me@gmail.com"
+        try:
+            profile = service.users().getProfile(userId="me").execute()
+            return profile.get("emailAddress", "me@gmail.com")
+        except Exception as e:
+            logger.error(f"Failed to get Gmail profile: {e}")
+            return "me@gmail.com"
+
+    def send_email_from_session(self, session):
+        service = self._get_service()
+        if not service:
+            return False, "Gmail API is not configured."
+        try:
+            message = MIMEText(session.body)
+            message["to"] = session.recipient
+            message["subject"] = session.subject
+            raw = base64.urlsafe_b64encode(message.as_bytes()).decode("utf-8")
+            body = {"raw": raw}
+            if session.thread_id:
+                body["threadId"] = session.thread_id
+            service.users().messages().send(userId="me", body=body).execute()
+            logger.info(f"Email sent via session: To: {session.recipient}, Subject: {session.subject}")
+            return True, f"Email sent to {session.recipient}."
+        except Exception as e:
+            logger.error(f"Failed to send email from session: {e}")
+            return False, str(e)
+
+    def save_draft_from_session(self, session):
+        service = self._get_service()
+        if not service:
+            return False, "Gmail API is not configured."
+        try:
+            message = MIMEText(session.body)
+            message["to"] = session.recipient
+            message["subject"] = session.subject
+            raw = base64.urlsafe_b64encode(message.as_bytes()).decode("utf-8")
+            body = {"message": {"raw": raw}}
+            if session.thread_id:
+                body["message"]["threadId"] = session.thread_id
+            service.users().drafts().create(userId="me", body=body).execute()
+            logger.info(f"Draft saved via session: To: {session.recipient}, Subject: {session.subject}")
+            return True, "Draft saved."
+        except Exception as e:
+            logger.error(f"Failed to save draft from session: {e}")
+            return False, str(e)

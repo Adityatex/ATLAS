@@ -351,6 +351,49 @@
                 </div>
             </aside>
         </main>
+        
+        <!-- Email Composition Overlay -->
+        <div id="email-compose-overlay" class="email-overlay" style="display: none;">
+            <div class="email-card">
+                <header class="email-card-header">
+                    <span class="card-title"><i data-lucide="mail"></i> Compose Email</span>
+                </header>
+                <div class="email-card-fields">
+                    <div class="field-row">
+                        <label for="email-to">To:</label>
+                        <div class="input-wrapper">
+                            <input type="text" id="email-to" class="email-input">
+                            <span class="edit-icon">✏️</span>
+                        </div>
+                    </div>
+                    <div class="field-row">
+                        <label for="email-from">From:</label>
+                        <div class="input-wrapper">
+                            <input type="text" id="email-from" class="email-input" readonly>
+                        </div>
+                    </div>
+                    <div class="field-row">
+                        <label for="email-subject">Subject:</label>
+                        <div class="input-wrapper">
+                            <input type="text" id="email-subject" class="email-input">
+                            <span class="edit-icon">✏️</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="email-card-body">
+                    <textarea id="email-body" class="email-textarea"></textarea>
+                </div>
+                <div class="email-card-actions-middle">
+                    <button id="email-regenerate" class="action-btn-mid"><i data-lucide="refresh-cw"></i> Regenerate</button>
+                    <button id="email-append" class="action-btn-mid"><i data-lucide="mic"></i> Append from voice</button>
+                </div>
+                <footer class="email-card-footer">
+                    <button id="email-send" class="card-btn send-btn"><i data-lucide="send"></i> Send</button>
+                    <button id="email-draft" class="card-btn draft-btn"><i data-lucide="file-text"></i> Save Draft</button>
+                    <button id="email-discard" class="card-btn discard-btn"><i data-lucide="trash-2"></i> Discard</button>
+                </footer>
+            </div>
+        </div>
     </div>
 </body>
 </html>

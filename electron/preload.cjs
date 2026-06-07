@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('atlasHud', {
   setHudMode: (mode) => ipcRenderer.invoke('hud:set-mode', mode),
   minimize: () => ipcRenderer.invoke('hud:minimize'),
   controlSpotify: (action) => ipcRenderer.invoke('hud:control-spotify', action),
+  updateEmailSession: (sessionData) => ipcRenderer.invoke('hud:update-email-session', sessionData),
+  commitEmailAction: (action, instruction) => ipcRenderer.invoke('hud:commit-email-action', action, instruction),
   onState: (callback) => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('hud:state', listener);
