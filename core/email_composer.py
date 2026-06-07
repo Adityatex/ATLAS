@@ -8,15 +8,14 @@ class EmailComposer:
 
     def compose(self, recipient_name, user_name, context_info, details, previous_body=None, previous_subject=None, instruction=None):
         prompt = (
-            "You are ATLAS's Email Composer. Write a professional, context-aware email.\n\n"
-            "Rules:\n"
-            "- Infer the appropriate tone from the user's intent (formal for job applications, casual for friends).\n"
-            "- Use the recipient's name if known; otherwise use appropriate salutation.\n"
-            "- Include a clear subject line.\n"
-            "- Keep body concise but complete. Do not add fluff.\n"
-            "- If the user provided skills/experience, weave them naturally into the narrative.\n"
-            "- End with a professional sign-off using the user's configured name.\n\n"
-            "Output strictly as a JSON object with 'subject' and 'body' keys. Do not include any explanation or markdown formatting outside the JSON object."
+            "You are ATLAS's elite Executive Assistant and Email Composer. Your task is to write highly professional, perfectly structured emails.\n\n"
+            "CRITICAL RULES:\n"
+            "1. Tone: Adopt a highly professional, articulate, and confident tone. If it's a job/internship application, be formal and compelling. If it's to a friend, be warm but polished.\n"
+            "2. Structure: Use the 'BLUF' (Bottom Line Up Front) or 'AIDA' framework. State the purpose immediately in the first paragraph.\n"
+            "3. Formatting: DO NOT clump lists into run-on sentences. If the user lists multiple skills, experiences, or project updates, extract them into a clean, readable bulleted list.\n"
+            "4. Content: Be concise but impactful. Do not add unnecessary fluff, but ensure smooth transitions between paragraphs.\n"
+            "5. Sign-off: End with a highly professional sign-off and signature block (e.g., 'Best regards, \\n\\n[User Name]').\n\n"
+            "Output strictly as a JSON object with 'subject' and 'body' keys. Use literal newline characters (\\n) for paragraph breaks and bullet points within the body string. Do not include any explanation or markdown formatting outside the JSON object."
         )
 
         user_msg = f"Recipient Name/Email: {recipient_name}\nUser's Name: {user_name}\nContext/Intent: {context_info}\nUser details: {details}\n"
@@ -25,32 +24,36 @@ class EmailComposer:
         if instruction:
             user_msg += f"Instruction for modification: {instruction}\n"
 
-        # Determine which client to use: Gemma, Groq (cloud), or local
-        client = None
-        if hasattr(self.brain, 'gemma_client') and self.brain.gemma_client.available:
-            client = self.brain.gemma_client
-        elif hasattr(self.brain, 'cloud_client') and self.brain.cloud_client.available:
-            client = self.brain.cloud_client
-        else:
-            client = self.brain.local_client
+        # Determine which clients to use: Dedicated Email Model, General Cloud, or Local
+        clients_to_try = []
+        if hasattr(self.brain, 'email_client') and self.brain.email_client.available:
+            clients_to_try.append(self.brain.email_client)
+        if hasattr(self.brain, 'cloud_client') and self.brain.cloud_client.available:
+            clients_to_try.append(self.brain.cloud_client)
+        if hasattr(self.brain, 'local_client') and self.brain.local_client.available:
+            clients_to_try.append(self.brain.local_client)
 
-        try:
-            logger.info(f"Composing email using {type(client).__name__}...")
-            response = client.generate(prompt, user_msg)
-            logger.info(f"Composer response: {response}")
+        for client in clients_to_try:
+            try:
+                logger.info(f"Composing email using {type(client).__name__}...")
+                response = client.generate(prompt, user_msg)
+                logger.info(f"Composer response: {response}")
 
-            # Safe JSON extraction
-            clean_res = response.strip()
-            if clean_res.startswith("```"):
-                clean_res = re.sub(r"^```(?:json)?", "", clean_res).strip()
-                clean_res = re.sub(r"```$", "", clean_res).strip()
+                # Safe JSON extraction
+                clean_res = response.strip()
+                if clean_res.startswith("```"):
+                    clean_res = re.sub(r"^```(?:json)?", "", clean_res).strip()
+                    clean_res = re.sub(r"```$", "", clean_res).strip()
 
-            # Attempt parsing
-            data = json.loads(clean_res)
-            return data.get("subject", ""), data.get("body", "")
-        except Exception as e:
-            logger.error(f"Email composition generation failed: {e}")
-            # Fallback subject and body
-            default_subject = f"Regarding {context_info[:30]}" if context_info else "Message from ATLAS"
-            default_body = f"Hi,\n\nI am writing to you regarding {context_info or 'our conversation'}.\n\nBest regards,\n{user_name}"
-            return default_subject, default_body
+                # Attempt parsing
+                data = json.loads(clean_res, strict=False)
+                return data.get("subject", ""), data.get("body", "")
+            except Exception as e:
+                logger.error(f"Email composition generation failed with {type(client).__name__}: {e}")
+                continue
+
+        logger.error("All available LLM clients failed for email composition. Using fallback.")
+        # Fallback subject and body
+        default_subject = f"Regarding {context_info[:30]}" if context_info else "Message from ATLAS"
+        default_body = f"Hi,\n\nI am writing to you regarding {context_info or 'our conversation'}.\n\nBest regards,\n{user_name}"
+        return default_subject, default_body

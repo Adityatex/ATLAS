@@ -70,6 +70,7 @@ groq:
   api_key: ""
   chat_model: "llama-3.3-70b-versatile"
   tool_model: "llama-3.1-8b-instant"
+  email_model: "meta-llama/llama-4-scout-17b-16e-instruct"
   max_history_turns: 10
 
 ollama:

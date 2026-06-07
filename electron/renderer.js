@@ -306,6 +306,46 @@ function renderPhone(nextState) {
   }
 }
 
+function renderEmailSession(nextState) {
+  const session = nextState.emailSession;
+  const overlay = $('email-compose-overlay');
+  if (!overlay) return;
+
+  if (session) {
+    overlay.style.display = 'flex';
+    
+    const emailTo = $('email-to');
+    if (emailTo && document.activeElement !== emailTo) {
+      emailTo.value = session.recipient || '';
+    }
+    const emailFrom = $('email-from');
+    if (emailFrom && document.activeElement !== emailFrom) {
+      emailFrom.value = session.sender || '';
+    }
+    
+    const emailSubject = $('email-subject');
+    if (emailSubject && document.activeElement !== emailSubject) {
+      emailSubject.value = session.subject || '';
+    }
+    
+    const emailBody = $('email-body');
+    if (emailBody && document.activeElement !== emailBody) {
+      emailBody.value = session.body || '';
+    }
+    
+    if (emailTo) {
+      const isInvalid = session.recipient && !session.recipient.includes('@');
+      emailTo.classList.toggle('invalid-field', isInvalid);
+    }
+  } else {
+    overlay.style.display = 'none';
+    const card = overlay.querySelector('.email-card');
+    if (card) {
+      card.classList.remove('unsaved-edits', 'sent-success');
+    }
+  }
+}
+
 function renderState(nextState = {}) {
   ui.latest = nextState;
   renderConnection(nextState);
@@ -317,6 +357,7 @@ function renderState(nextState = {}) {
   renderGreeting(nextState);
   renderSpotify(nextState);
   renderPhone(nextState);
+  renderEmailSession(nextState);
   formatClock();
 }
 
@@ -388,6 +429,82 @@ function bindEvents() {
   window.addEventListener('keydown', async (event) => {
     if (event.key === 'Escape') {
       if (window.atlasHud?.minimize) await window.atlasHud.minimize();
+    }
+  });
+
+  // Email Composition Events
+  const getEmailData = () => {
+    return {
+      recipient: $('email-to')?.value || '',
+      sender: $('email-from')?.value || '',
+      subject: $('email-subject')?.value || '',
+      body: $('email-body')?.value || ''
+    };
+  };
+
+  const handleEmailFieldUpdate = async () => {
+    if (window.atlasHud?.updateEmailSession) {
+      const card = $('email-compose-overlay')?.querySelector('.email-card');
+      if (card) {
+        card.classList.add('unsaved-edits');
+      }
+      const nextState = await window.atlasHud.updateEmailSession(getEmailData());
+      renderState(nextState);
+    }
+  };
+
+  ['email-to', 'email-subject', 'email-body'].forEach(id => {
+    const el = $(id);
+    if (el) {
+      el.addEventListener('blur', handleEmailFieldUpdate);
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && id !== 'email-body') {
+          handleEmailFieldUpdate();
+        }
+      });
+    }
+  });
+
+  $('email-send')?.addEventListener('click', async () => {
+    const card = $('email-compose-overlay')?.querySelector('.email-card');
+    if (card) {
+      card.classList.remove('unsaved-edits');
+      card.classList.add('sent-success');
+    }
+    setTimeout(async () => {
+      if (window.atlasHud?.commitEmailAction) {
+        const nextState = await window.atlasHud.commitEmailAction('send');
+        renderState(nextState);
+      }
+    }, 800);
+  });
+
+  $('email-draft')?.addEventListener('click', async () => {
+    if (window.atlasHud?.commitEmailAction) {
+      const nextState = await window.atlasHud.commitEmailAction('draft');
+      renderState(nextState);
+    }
+  });
+
+  $('email-discard')?.addEventListener('click', async () => {
+    if (window.atlasHud?.commitEmailAction) {
+      const nextState = await window.atlasHud.commitEmailAction('discard');
+      renderState(nextState);
+    }
+  });
+
+  $('email-regenerate')?.addEventListener('click', async () => {
+    const instruction = prompt("How would you like to modify the email? (e.g. make it shorter, make it formal, casual etc.)");
+    if (instruction !== null && window.atlasHud?.commitEmailAction) {
+      const nextState = await window.atlasHud.commitEmailAction('regenerate', instruction);
+      renderState(nextState);
+    }
+  });
+
+  $('email-append')?.addEventListener('click', async () => {
+    if (window.atlasHud?.commitEmailAction) {
+      const nextState = await window.atlasHud.commitEmailAction('append');
+      renderState(nextState);
     }
   });
 }

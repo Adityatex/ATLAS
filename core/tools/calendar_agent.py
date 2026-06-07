@@ -110,7 +110,7 @@ class CalendarAgent:
         return None
 
     def _build_datetime(self, date_str=None, time_str=None):
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now().astimezone()
         result_date = now.date()
 
         if date_str:
@@ -156,7 +156,7 @@ class CalendarAgent:
                 if ampm == "am" and hour == 12:
                     hour = 0
 
-        return datetime.datetime.combine(result_date, datetime.time(hour, minute, tzinfo=datetime.timezone.utc))
+        return datetime.datetime.combine(result_date, datetime.time(hour, minute, tzinfo=now.tzinfo))
 
     def _format_event_times(self, start_str, end_str=None):
         try:
@@ -176,39 +176,39 @@ class CalendarAgent:
         if not service:
             return CalendarResult(ok=False, user_message="Google Calendar is not configured.")
 
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now().astimezone()
         period = data.get("period", "today")
 
         if period == "today":
-            time_min = now.isoformat()
-            time_max = now.replace(hour=23, minute=59, second=59).isoformat()
+            time_min = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            time_max = now.replace(hour=23, minute=59, second=59, microsecond=999999).isoformat()
             label = "today"
         elif period == "tomorrow":
             tomorrow = now + datetime.timedelta(days=1)
-            time_min = tomorrow.replace(hour=0, minute=0, second=0).isoformat()
-            time_max = tomorrow.replace(hour=23, minute=59, second=59).isoformat()
+            time_min = tomorrow.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            time_max = tomorrow.replace(hour=23, minute=59, second=59, microsecond=999999).isoformat()
             label = "tomorrow"
         elif period == "week":
             days_until_sunday = 6 - now.weekday()
             end_of_week = now + datetime.timedelta(days=days_until_sunday)
-            time_min = now.isoformat()
-            time_max = end_of_week.replace(hour=23, minute=59, second=59).isoformat()
+            time_min = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            time_max = end_of_week.replace(hour=23, minute=59, second=59, microsecond=999999).isoformat()
             label = "this week"
         elif period == "morning":
-            time_min = now.replace(hour=0, minute=0, second=0).isoformat()
-            time_max = now.replace(hour=11, minute=59, second=59).isoformat()
+            time_min = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            time_max = now.replace(hour=11, minute=59, second=59, microsecond=999999).isoformat()
             label = "this morning"
         elif period == "afternoon":
-            time_min = now.replace(hour=12, minute=0, second=0).isoformat()
-            time_max = now.replace(hour=17, minute=59, second=59).isoformat()
+            time_min = now.replace(hour=12, minute=0, second=0, microsecond=0).isoformat()
+            time_max = now.replace(hour=17, minute=59, second=59, microsecond=999999).isoformat()
             label = "this afternoon"
         elif period == "evening":
-            time_min = now.replace(hour=18, minute=0, second=0).isoformat()
-            time_max = now.replace(hour=23, minute=59, second=59).isoformat()
+            time_min = now.replace(hour=18, minute=0, second=0, microsecond=0).isoformat()
+            time_max = now.replace(hour=23, minute=59, second=59, microsecond=999999).isoformat()
             label = "this evening"
         else:
             time_min = data.get("timeMin", now.isoformat())
-            time_max = data.get("timeMax", now.replace(hour=23, minute=59, second=59).isoformat())
+            time_max = data.get("timeMax", now.replace(hour=23, minute=59, second=59, microsecond=999999).isoformat())
             label = period
 
         try:
@@ -345,19 +345,19 @@ class CalendarAgent:
             "summary": summary,
             "start": {
                 "dateTime": start_dt.isoformat(),
-                "timeZone": "UTC",
             },
             "end": {
                 "dateTime": end_dt.isoformat(),
-                "timeZone": "UTC",
             },
         }
 
-        if attendees_raw:
-            event_body["attendees"] = [
-                {"email": a} if "@" in a else {"displayName": a}
-                for a in attendees_raw
-            ]
+        valid_attendees = [{"email": a.strip()} for a in attendees_raw if "@" in a]
+        if valid_attendees:
+            event_body["attendees"] = valid_attendees
+
+        invalid_attendees = [a.strip() for a in attendees_raw if "@" not in a]
+        if invalid_attendees:
+            event_body["description"] = f"Intended attendees: {', '.join(invalid_attendees)}"
 
         if recurrence:
             event_body["recurrence"] = recurrence
@@ -388,29 +388,29 @@ class CalendarAgent:
         if not service:
             return CalendarResult(ok=False, user_message="Google Calendar is not configured.")
 
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now().astimezone()
         duration = data.get("duration_minutes", 60)
         period = data.get("period", "afternoon")
 
         if period == "morning":
-            time_min = now.replace(hour=0, minute=0, second=0).isoformat()
-            time_max = now.replace(hour=11, minute=59, second=59).isoformat()
+            time_min = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            time_max = now.replace(hour=11, minute=59, second=59, microsecond=999999).isoformat()
         elif period == "afternoon":
-            time_min = now.replace(hour=12, minute=0, second=0).isoformat()
-            time_max = now.replace(hour=17, minute=59, second=59).isoformat()
+            time_min = now.replace(hour=12, minute=0, second=0, microsecond=0).isoformat()
+            time_max = now.replace(hour=17, minute=59, second=59, microsecond=999999).isoformat()
         elif period == "evening":
-            time_min = now.replace(hour=18, minute=0, second=0).isoformat()
-            time_max = now.replace(hour=23, minute=59, second=59).isoformat()
+            time_min = now.replace(hour=18, minute=0, second=0, microsecond=0).isoformat()
+            time_max = now.replace(hour=23, minute=59, second=59, microsecond=999999).isoformat()
         elif period == "today":
             time_min = now.isoformat()
-            time_max = now.replace(hour=23, minute=59, second=59).isoformat()
+            time_max = now.replace(hour=23, minute=59, second=59, microsecond=999999).isoformat()
         elif period == "tomorrow":
             tomorrow = now + datetime.timedelta(days=1)
-            time_min = tomorrow.replace(hour=6, minute=0, second=0).isoformat()
-            time_max = tomorrow.replace(hour=23, minute=59, second=59).isoformat()
+            time_min = tomorrow.replace(hour=6, minute=0, second=0, microsecond=0).isoformat()
+            time_max = tomorrow.replace(hour=23, minute=59, second=59, microsecond=999999).isoformat()
         else:
             time_min = data.get("timeMin", now.isoformat())
-            time_max = data.get("timeMax", now.replace(hour=23, minute=59, second=59).isoformat())
+            time_max = data.get("timeMax", now.replace(hour=23, minute=59, second=59, microsecond=999999).isoformat())
 
         try:
             body = {
@@ -486,7 +486,7 @@ class CalendarAgent:
             )
 
         try:
-            now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            now = datetime.datetime.now().astimezone().isoformat()
             events_result = service.events().list(
                 calendarId="primary",
                 timeMin=now,
@@ -572,7 +572,7 @@ class CalendarAgent:
             )
 
         try:
-            now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            now = datetime.datetime.now().astimezone().isoformat()
             events_result = service.events().list(
                 calendarId="primary",
                 timeMin=now,
@@ -627,11 +627,9 @@ class CalendarAgent:
             event_body = {
                 "start": {
                     "dateTime": new_start_dt.isoformat(),
-                    "timeZone": "UTC",
                 },
                 "end": {
                     "dateTime": new_end_dt.isoformat(),
-                    "timeZone": "UTC",
                 },
             }
 
@@ -664,7 +662,7 @@ class CalendarAgent:
         minutes_before = data.get("minutes_before", 15)
 
         try:
-            now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            now = datetime.datetime.now().astimezone().isoformat()
             events_result = service.events().list(
                 calendarId="primary",
                 timeMin=now,

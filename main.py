@@ -923,6 +923,7 @@ class AtlasCore:
                 session_mgr.destroy_session()
                 self.active_context = None
                 self.pending_input_task = None
+                self.wake_engine.resume()
             else:
                 self.speaker.speak(f"Failed to send email. {msg}")
 
@@ -936,6 +937,7 @@ class AtlasCore:
                 session_mgr.destroy_session()
                 self.active_context = None
                 self.pending_input_task = None
+                self.wake_engine.resume()
             else:
                 self.speaker.speak(f"Failed to save draft. {msg}")
 
@@ -944,6 +946,7 @@ class AtlasCore:
             session_mgr.destroy_session()
             self.active_context = None
             self.pending_input_task = None
+            self.wake_engine.resume()
 
         elif action_upper == "REGENERATE":
             session.regenerate_count += 1
@@ -967,6 +970,7 @@ class AtlasCore:
             self.speaker.speak("Preview updated.")
 
         elif action_upper == "APPEND" or action_upper == "VOICE_APPEND":
+            self.email_session_expecting_append = True
             self.speaker.speak("What would you like to add?")
             self._start_hot_mic_listening()
 
@@ -976,6 +980,9 @@ class AtlasCore:
         session = session_mgr.get_active_session()
         if not session:
             return
+
+        is_expecting_append = getattr(self, "email_session_expecting_append", False)
+        self.email_session_expecting_append = False
 
         normalized = cleaned.lower().strip()
 
@@ -1016,17 +1023,23 @@ class AtlasCore:
 
             session_mgr.update_field(field, val, modified_by="voice")
             self.speaker.speak(f"{field.capitalize()} updated.")
+            self.wake_engine.resume()
         elif regen_match:
             instruction = regen_match.group(1).strip()
             self.commit_active_email_session_action("REGENERATE", instruction=instruction)
+            self.wake_engine.resume()
         elif append_match:
             append_text = append_match.group(1).strip()
-            new_body = session.body.strip() + "\n" + append_text
-            session_mgr.update_field("body", new_body, modified_by="voice")
-            self.speaker.speak("Added to email body.")
+            self.commit_active_email_session_action("REGENERATE", instruction=f"Professionally incorporate/add this: {append_text}")
+            self.wake_engine.resume()
         else:
-            recipient_name = session.recipient.split("@")[0]
-            self.speaker.speak(f"We're still working on the email to {recipient_name}. Did you want to send it, edit it, or discard it?")
+            if is_expecting_append:
+                self.commit_active_email_session_action("REGENERATE", instruction=f"Professionally incorporate/add this: {cleaned}")
+                self.wake_engine.resume()
+            else:
+                recipient_name = session.recipient.split("@")[0]
+                self.speaker.speak(f"We're still working on the email to {recipient_name}. Did you want to send it, edit it, or discard it?")
+                self.wake_engine.resume()
 
     def resolve_recipient_email(self, recipient_raw):
         name_clean = recipient_raw.strip().lower()

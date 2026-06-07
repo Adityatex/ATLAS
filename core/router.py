@@ -180,7 +180,7 @@ class OllamaToolRouter:
         else:
             if re.search(r'\b(play|put on|spotify|youtube|songs?|music|playlists?|albums?)\b', text_lower):
                 return "media"
-            if re.search(r'\b(whatsapp|messages?|emails?|gmail|calendar|schedule|meeting|reminder|tasks?)\b', text_lower):
+            if re.search(r'\b(whatsapp|messages?|emails?|gmail|calendar|schedule|meeting|reminder|tasks?|reschedule|appointment|session)\b', text_lower):
                 return "communication"
             if re.search(r'\b(open|launch|close|folder|file|system)\b', text_lower):
                 return "system"
@@ -190,13 +190,14 @@ class OllamaToolRouter:
         prompt = (
             "You are ATLAS's domain classifier. Categorize the user's request into exactly one of these domains:\n"
             "1. chat: General conversation, remembering facts, vision analysis, calculations, time/weather.\n"
-            "2. communication: WhatsApp, email, messages, calendar, scheduling, meetings, reminders.\n"
+            "2. communication: WhatsApp, email, messages, calendar, scheduling, meetings, reminders, moving/rescheduling events or sessions.\n"
             "3. system: Desktop apps, files, folders, volume, status, workflows.\n"
             "4. web: Web browsing, factual search, opening URLs.\n"
             "5. media: Playing music, Spotify, YouTube, play/pause controls. (Use this for any request starting with 'Play' or 'Put on')\n\n"
             "Rules:\n"
                 "- If the user asks to 'play' or 'put on' a song, video, artist, album, or playlist, MUST choose 'media'.\n"
                 "- If the user expresses a preference (like/love) AND asks to play something, the domain is STILL 'media'.\n"
+                "- If the user asks to move, reschedule, or cancel a time-based event or session, MUST choose 'communication'.\n"
                 "- If the user is just making conversation, asking for a joke, or asking a question that doesn't need a specific app, MUST choose 'chat'.\n"
                 "- Output ONLY a JSON object with the key 'domain'. Example: {\"domain\": \"chat\"}\n\n"
             f"User request: {text}"
@@ -290,9 +291,9 @@ class OllamaToolRouter:
                 "- For 'anything urgent?', 'any urgent emails', 'triage', use gmail_urgent.\n",
                 "- WARNING: 'unread' is NOT 'urgent'. Only use gmail_urgent when the user explicitly asks about urgent/time-sensitive items, not for general or unread checks.\n",
                 "- For 'what's on my calendar today/tomorrow/this week', use calendar_list with appropriate period.\n",
-                "- For 'schedule a meeting/event/call/reminder', use calendar_create. Extract the event title, date/time, duration, and optional attendees.\n",
+                "- For 'schedule a meeting/event/call/reminder', use calendar_create. Extract the event title, date/time, duration, and optional attendees. IMPORTANT: If an attendee is given as a spoken email address with spaces (e.g., 'aditya saha @ gmail . com'), you MUST remove the spaces to format it as a valid email address (e.g., 'adityasaha@gmail.com') in the attendees list.\n",
                 "- For 'find me a free slot', use calendar_freebusy. Extract the period and optional duration.\n",
-                "- For 'cancel my <event>', use calendar_delete with query set to the event name.\n",
+                "- For 'cancel my <event>', use calendar_delete with query set to ONLY the core event name. DO NOT include dates, days of the week, or times in the query (e.g., 'cancel my meeting on Thursday' -> query='meeting').\n",
                 "- For 'move/reschedule my <event> to <time>', use calendar_update with query and new_time.\n",
                 "- For 'add X to my tasks' or 'remind me to Y', use tasks_create. Extract the task title and optional due date/time.\n",
                 "- For 'what are my tasks', 'list my tasks', 'what's on my plate', use tasks_list with filter='today'.\n",
@@ -491,9 +492,9 @@ class GroqToolRouter(OllamaToolRouter):
                 "- For 'anything urgent?', 'any urgent emails', 'triage', use gmail_urgent.\n",
                 "- WARNING: 'unread' is NOT 'urgent'. Only use gmail_urgent when the user explicitly asks about urgent/time-sensitive items, not for general or unread checks.\n",
                 "- For 'what's on my calendar today/tomorrow/this week', use calendar_list with appropriate period.\n",
-                "- For 'schedule a meeting/event/call/reminder', use calendar_create. Extract the event title, date/time, duration, and optional attendees.\n",
+                "- For 'schedule a meeting/event/call/reminder', use calendar_create. Extract the event title, date/time, duration, and optional attendees. IMPORTANT: If an attendee is given as a spoken email address with spaces (e.g., 'aditya saha @ gmail . com'), you MUST remove the spaces to format it as a valid email address (e.g., 'adityasaha@gmail.com') in the attendees list.\n",
                 "- For 'find me a free slot', use calendar_freebusy. Extract the period and optional duration.\n",
-                "- For 'cancel my <event>', use calendar_delete with query set to the event name.\n",
+                "- For 'cancel my <event>', use calendar_delete with query set to ONLY the core event name. DO NOT include dates, days of the week, or times in the query (e.g., 'cancel my meeting on Thursday' -> query='meeting').\n",
                 "- For 'move/reschedule my <event> to <time>', use calendar_update with query and new_time.\n",
                 "- For 'add X to my tasks' or 'remind me to Y', use tasks_create. Extract the task title and optional due date/time.\n",
                 "- For 'what are my tasks', 'list my tasks', 'what's on my plate', use tasks_list with filter='today'.\n",

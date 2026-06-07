@@ -238,6 +238,11 @@ class Brain:
             model=groq_cfg.get("chat_model", "llama-3.3-70b-versatile"),
             max_history=groq_cfg.get("max_history_turns", 10),
         )
+        self.email_client = GroqClient(
+            api_key=groq_api_key,
+            model=groq_cfg.get("email_model", "meta-llama/llama-4-scout-17b-16e-instruct"),
+            max_history=1,
+        )
         self.local_client = OllamaBrainClient(
             host=ollama_cfg.get("host", "http://127.0.0.1:11434"),
             model=ollama_cfg.get("brain_model", "liquidai/lfm2.5-1.2b-instruct"),
@@ -245,7 +250,7 @@ class Brain:
         gai_api_key = os.environ.get("GOOGLE_API_KEY") or gai_cfg.get("api_key", "")
         self.gemma_client = GoogleAIStudioClient(
             api_key=gai_api_key,
-            model=gai_cfg.get("model", "gemma-4-26b-a4b")
+            model=gai_cfg.get("model", "gemini-3.1-flash-lite")
         )
 
         self._system_prompt = SYSTEM_PROMPT
@@ -313,13 +318,12 @@ class Brain:
         try:
             prompt = (
                 f"Rephrase the following text to sound natural when spoken aloud. "
-                f"Keep it very concise and conversational (maximum 2-3 lines). Do not add information.\n\n"
+                f"Keep it concise and conversational, but strictly preserve all specific times, dates, and numbers. Do not add information.\n\n"
                 f"Text: {text}\n\nRephrased:"
             )
             if self.local_client.available:
-                return self.local_client.generate(
-                    "You rephrase text for speech.", prompt
-                )
+                sys_prompt = f"{getattr(self, '_system_prompt', '')}\n\nYou are rephrasing text for speech."
+                return self.local_client.generate(sys_prompt, prompt)
             return text
         except Exception:
             return text

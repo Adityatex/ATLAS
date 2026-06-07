@@ -88,13 +88,12 @@ class GmailAgent:
                         details=details
                     )
                     
-                    self.core.speaker.speak_async("I've generated a draft. You can preview and edit it on the screen.")
                     return GmailResult(
                         ok=True,
-                        user_message="Previewing email draft on screen.",
+                        user_message="I've generated a draft. You can preview and edit it on the screen.",
                         action="send",
                         data=session.to_dict(),
-                        requires_input=True,
+                        requires_input=False,
                         input_prompt=""
                     )
             return self._prepare_send(data, confirmed)
