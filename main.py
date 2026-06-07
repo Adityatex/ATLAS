@@ -290,15 +290,15 @@ class AtlasCore:
                 return
             elif task_type == "gmail":
                 logger.info(f"Routing Gmail follow-up: '{cleaned}'")
-                self._start_task(self._process_gmail_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
+                self._start_task(self._process_gmail_task, cleaned, confirmed=is_confirmed, data_override=orig_data)
             elif task_type == "calendar":
                 logger.info(f"Routing Calendar follow-up: '{cleaned}'")
-                self._start_task(self._process_calendar_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
+                self._start_task(self._process_calendar_task, cleaned, confirmed=is_confirmed, data_override=orig_data)
             elif task_type == "tasks":
                 logger.info(f"Routing Tasks follow-up: '{cleaned}'")
-                self._start_task(self._process_tasks_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
+                self._start_task(self._process_tasks_task, cleaned, confirmed=is_confirmed, data_override=orig_data)
             elif task_type == "desktop":
-                self._start_task(self._process_desktop_task, orig_text, confirmed=is_confirmed, data_override=orig_data)
+                self._start_task(self._process_desktop_task, cleaned, confirmed=is_confirmed, data_override=orig_data)
             return
 
         if self.pending_input_task:

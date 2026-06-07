@@ -33,8 +33,26 @@ class TasksAgent:
         if not text:
             return TasksResult(ok=False, user_message="No tasks command provided.")
 
-        data = data_override or {}
-        if not data:
+        if data_override:
+            data = dict(data_override)
+            action = data.get("action")
+            if action == "create_task":
+                if not data.get("title"):
+                    data["title"] = text
+                elif "target_list" in data and not data["target_list"]:
+                    data["target_list"] = text
+                elif "due_iso" in data and not data["due_iso"]:
+                    data["due"] = text
+                elif not data.get("due"):
+                    data["due"] = text
+            elif action in ("complete_task", "delete_task", "move_task"):
+                if data.get("tasks"):
+                    data["selection"] = text
+                elif not data.get("title"):
+                    data["title"] = text
+                elif action == "move_task" and not data.get("target_list"):
+                    data["target_list"] = text
+        else:
             data = self._parse(text)
 
         if not data:
@@ -133,7 +151,71 @@ class TasksAgent:
             except ValueError:
                 continue
 
+        if self._llm_client and self._llm_client.available:
+            try:
+                system_prompt = "You are an expert date and time parser. Convert the user's natural language datetime into a strict ISO-8601 string (e.g. 2026-06-08T19:00:00Z). Output ONLY the ISO-8601 string, with no other text. If it is completely invalid or cannot be parsed, output INVALID."
+                user_message = f"Current UTC time is: {now.isoformat()}. Parse this: '{due_str}'"
+                resp = self._llm_client.generate(system_prompt, user_message).strip()
+                if resp and resp != "INVALID":
+                    try:
+                        datetime.datetime.fromisoformat(resp.replace("Z", "+00:00"))
+                        return resp
+                    except ValueError:
+                        pass
+            except Exception as e:
+                logger.error(f"LLM date parsing failed: {e}")
+
         return None
+
+    def _resolve_selection(self, data):
+        if "selection" in data and "tasks" in data:
+            sel = str(data.pop("selection")).strip()
+            tasks_list = data.pop("tasks")
+            chosen = None
+
+            try:
+                idx = int(sel)
+                if 1 <= idx <= len(tasks_list):
+                    chosen = tasks_list[idx - 1]
+            except ValueError:
+                pass
+
+            if not chosen:
+                sel_lower = sel.lower()
+                for t in tasks_list:
+                    if sel_lower in t.get("title", "").lower():
+                        chosen = t
+                        break
+
+            if not chosen and self._llm_client and self._llm_client.available:
+                try:
+                    system_prompt = "You are a task selector. The user was asked to pick one of the following tasks. Based on their response, reply with ONLY the integer index (1, 2, etc.) of the task they meant. If it is ambiguous or none match, reply with INVALID."
+                    options_text = []
+                    for i, t in enumerate(tasks_list, 1):
+                        title = t.get("title", "")
+                        due = self._format_due(t.get("due", ""))
+                        due_info = f" (due: {due})" if due else ""
+                        options_text.append(f"{i}. {title}{due_info}")
+                    
+                    user_msg = "Tasks:\n" + "\n".join(options_text) + f"\n\nUser response: '{sel}'"
+                    resp = self._llm_client.generate(system_prompt, user_msg).strip()
+                    import re
+                    match = re.search(r'\b(\d+)\b', resp)
+                    if match:
+                        idx = int(match.group(1))
+                        if 1 <= idx <= len(tasks_list):
+                            chosen = tasks_list[idx - 1]
+                except Exception as e:
+                    logger.error(f"LLM selection failed: {e}")
+
+            if chosen:
+                data["title"] = chosen.get("title", "")
+                data["task_id"] = chosen["id"]
+                data["tasklist_id"] = chosen.get("tasklist_id")
+                return True, []
+            else:
+                return False, tasks_list
+        return True, []
 
     def _format_due(self, due_iso):
         if not due_iso:
@@ -145,25 +227,38 @@ class TasksAgent:
             return due_iso
 
     def _search_task_by_title(self, service, tasklist_id, title, max_results=20):
-        try:
-            tasks_result = service.tasks().list(tasklist=tasklist_id, maxResults=max_results, showHidden=True).execute()
-            items = tasks_result.get("items", [])
-        except Exception as e:
-            logger.error(f"Tasks list failed during search: {e}")
-            return []
+        if tasklist_id:
+            tasklist_ids = [tasklist_id]
+        else:
+            try:
+                results = service.tasklists().list().execute()
+                tasklist_ids = [tl["id"] for tl in results.get("items", [])]
+            except Exception as e:
+                logger.error(f"Tasklist list failed: {e}")
+                return []
 
         lower_title = title.lower().strip()
         candidates = []
-        for t in items:
-            t_title = t.get("title", "")
-            if lower_title == t_title.lower().strip():
-                candidates.append(t)
+        fuzzy_candidates = []
+
+        for tl_id in tasklist_ids:
+            try:
+                tasks_result = service.tasks().list(tasklist=tl_id, maxResults=max_results, showHidden=True).execute()
+                items = tasks_result.get("items", [])
+            except Exception as e:
+                logger.error(f"Tasks list failed during search: {e}")
+                continue
+
+            for t in items:
+                t["tasklist_id"] = tl_id
+                t_title = t.get("title", "")
+                if lower_title == t_title.lower().strip():
+                    candidates.append(t)
+                elif lower_title in t_title.lower() or t_title.lower() in lower_title:
+                    fuzzy_candidates.append(t)
 
         if not candidates:
-            for t in items:
-                t_title = t.get("title", "")
-                if lower_title in t_title.lower() or t_title.lower() in lower_title:
-                    candidates.append(t)
+            candidates = fuzzy_candidates
 
         return candidates
 
@@ -194,12 +289,7 @@ class TasksAgent:
         now = datetime.datetime.now(datetime.timezone.utc)
         task_filter = data.get("filter", "today")
 
-        try:
-            default_list = service.tasklists().get(tasklist="@default").execute()
-            tasklist_id = default_list["id"]
-        except Exception as e:
-            logger.error(f"Failed to get default tasklist: {e}")
-            return TasksResult(ok=False, user_message="I couldn't find your default task list.")
+        tasklist_id = "@default"
 
         params = {"tasklist": tasklist_id, "maxResults": 100, "showHidden": True}
 
@@ -273,6 +363,7 @@ class TasksAgent:
     def _create_task(self, data, confirmed=False):
         title = data.get("title", "")
         due_str = data.get("due", "")
+        target_list = data.get("target_list", "")
 
         if not title:
             return TasksResult(
@@ -297,28 +388,42 @@ class TasksAgent:
                     input_prompt="What is the due date? (e.g., Friday, tomorrow, 2026-06-10)",
                 )
 
-        if not confirmed:
-            due_text = f" due {self._format_due(due_iso)}" if due_iso else ""
-            confirm_msg = f"Create task '{title}'{due_text}?"
-            return TasksResult(
-                ok=True,
-                user_message=confirm_msg,
-                action="create_task",
-                data={**data, "due_iso": due_iso},
-                requires_confirmation=True,
-                confirmation_prompt=confirm_msg,
-            )
-
         service = self._get_service()
         if not service:
             return TasksResult(ok=False, user_message="Google Tasks is not configured.")
 
-        try:
-            default_list = service.tasklists().get(tasklist="@default").execute()
-            tasklist_id = default_list["id"]
-        except Exception as e:
-            logger.error(f"Failed to get default tasklist: {e}")
-            return TasksResult(ok=False, user_message="I couldn't find your default task list.")
+        tasklist_id = None
+        tasklist_name = ""
+        if target_list:
+            target_tl = self._find_tasklist(service, target_list)
+            if not target_tl:
+                return TasksResult(
+                    ok=True,
+                    user_message=f"I couldn't find a task list named '{target_list}'. Which list should I add it to?",
+                    action="create_task",
+                    data={**data, "target_list": ""},
+                    requires_input=True,
+                    input_prompt="Which list should I add it to?",
+                )
+            tasklist_id = target_tl["id"]
+            tasklist_name = target_tl["title"]
+
+        if not confirmed:
+            due_text = f" due {self._format_due(due_iso)}" if due_iso else ""
+            list_text = f" in '{tasklist_name}'" if tasklist_name else ""
+            confirm_msg = f"Create task '{title}'{list_text}{due_text}?"
+            return TasksResult(
+                ok=True,
+                user_message=confirm_msg,
+                action="create_task",
+                data={**data, "due_iso": due_iso, "target_list": tasklist_name if tasklist_name else ""},
+                requires_confirmation=True,
+                confirmation_prompt=confirm_msg,
+            )
+
+        if not tasklist_id:
+            tasklist_id = "@default"
+            tasklist_name = "default list"
 
         body = {"title": title, "notes": "", "status": "needsAction"}
         if due_iso:
@@ -327,10 +432,11 @@ class TasksAgent:
         try:
             created = service.tasks().insert(tasklist=tasklist_id, body=body).execute()
             due_text = f" due {self._format_due(due_iso)}" if due_iso else ""
+            list_text = f" in '{tasklist_name}'" if target_list else ""
             logger.info(f"Task created: {created.get('id', '')}")
             return TasksResult(
                 ok=True,
-                user_message=f"Task '{title}' created{due_text}.",
+                user_message=f"Task '{title}' created{list_text}{due_text}.",
                 action="create_task",
                 data={"task_id": created.get("id", ""), "title": title},
             )
@@ -355,14 +461,40 @@ class TasksAgent:
         if not service:
             return TasksResult(ok=False, user_message="Google Tasks is not configured.")
 
-        try:
-            default_list = service.tasklists().get(tasklist="@default").execute()
-            tasklist_id = default_list["id"]
-        except Exception as e:
-            logger.error(f"Failed to get default tasklist: {e}")
-            return TasksResult(ok=False, user_message="I couldn't find your default task list.")
 
-        candidates = self._search_task_by_title(service, tasklist_id, title)
+
+        target_list = data.get("target_list", "")
+        tasklist_id = None
+        if target_list:
+            target_tl = self._find_tasklist(service, target_list)
+            if target_tl:
+                tasklist_id = target_tl["id"]
+            else:
+                return TasksResult(ok=True, user_message=f"I couldn't find a task list named '{target_list}'.", action="complete_task", data=data)
+
+        resolved, prev_tasks = self._resolve_selection(data)
+        if not resolved:
+            return TasksResult(ok=True, user_message="I couldn't understand which one you meant. Which one?", action="complete_task", data={**data, "tasks": prev_tasks}, requires_input=True, input_prompt="Which one should I mark as done?")
+
+        if data.get("task_id"):
+            tl_id = data.get("tasklist_id") or tasklist_id or "@default"
+            try:
+                task = service.tasks().get(tasklist=tl_id, task=data["task_id"]).execute()
+                task["tasklist_id"] = tl_id
+                candidates = [task]
+            except Exception:
+                candidates = []
+        else:
+            candidates = self._search_task_by_title(service, tasklist_id, data.get("title", ""))
+            due_str = data.get("due", "")
+            if due_str:
+                due_iso = self._build_due_datetime(due_str)
+                if due_iso:
+                    expected_date = due_iso[:10]
+                    filtered = [t for t in candidates if t.get("due", "").startswith(expected_date)]
+                    if filtered:
+                        candidates = filtered
+
         if not candidates:
             return TasksResult(
                 ok=True,
@@ -386,14 +518,15 @@ class TasksAgent:
                     confirmation_prompt=confirm_msg,
                 )
 
+            tl_id = task.get("tasklist_id") or tasklist_id or "@default"
             task["status"] = "completed"
             task["completed"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-            service.tasks().update(tasklist=tasklist_id, task=task["id"], body=task).execute()
+            service.tasks().update(tasklist=tl_id, task=task["id"], body=task).execute()
             return TasksResult(
                 ok=True,
                 user_message=f"'{task_title}' marked as done.",
                 action="complete_task",
-                data={"task_id": task["id"]},
+                data={"task_id": task["id"], "tasklist_id": tl_id},
             )
 
         lines = [f"I found {len(candidates)} matching tasks. Which one?"]
@@ -405,7 +538,7 @@ class TasksAgent:
             action="complete_task",
             data={
                 **data,
-                "tasks": [{"id": t["id"], "title": t.get("title", "")} for t in candidates[:5]],
+                "tasks": [{"id": t["id"], "title": t.get("title", ""), "tasklist_id": t.get("tasklist_id"), "due": t.get("due", "")} for t in candidates[:5]],
             },
             requires_input=True,
             input_prompt="Which one should I mark as done?",
@@ -428,14 +561,40 @@ class TasksAgent:
         if not service:
             return TasksResult(ok=False, user_message="Google Tasks is not configured.")
 
-        try:
-            default_list = service.tasklists().get(tasklist="@default").execute()
-            tasklist_id = default_list["id"]
-        except Exception as e:
-            logger.error(f"Failed to get default tasklist: {e}")
-            return TasksResult(ok=False, user_message="I couldn't find your default task list.")
 
-        candidates = self._search_task_by_title(service, tasklist_id, title)
+
+        target_list = data.get("target_list", "")
+        tasklist_id = None
+        if target_list:
+            target_tl = self._find_tasklist(service, target_list)
+            if target_tl:
+                tasklist_id = target_tl["id"]
+            else:
+                return TasksResult(ok=True, user_message=f"I couldn't find a task list named '{target_list}'.", action="delete_task", data=data)
+
+        resolved, prev_tasks = self._resolve_selection(data)
+        if not resolved:
+            return TasksResult(ok=True, user_message="I couldn't understand which one you meant. Which one?", action="delete_task", data={**data, "tasks": prev_tasks}, requires_input=True, input_prompt="Which one should I delete?")
+
+        if data.get("task_id"):
+            tl_id = data.get("tasklist_id") or tasklist_id or "@default"
+            try:
+                task = service.tasks().get(tasklist=tl_id, task=data["task_id"]).execute()
+                task["tasklist_id"] = tl_id
+                candidates = [task]
+            except Exception:
+                candidates = []
+        else:
+            candidates = self._search_task_by_title(service, tasklist_id, data.get("title", ""))
+            due_str = data.get("due", "")
+            if due_str:
+                due_iso = self._build_due_datetime(due_str)
+                if due_iso:
+                    expected_date = due_iso[:10]
+                    filtered = [t for t in candidates if t.get("due", "").startswith(expected_date)]
+                    if filtered:
+                        candidates = filtered
+
         if not candidates:
             return TasksResult(
                 ok=True,
@@ -459,12 +618,13 @@ class TasksAgent:
                     confirmation_prompt=confirm_msg,
                 )
 
-            service.tasks().delete(tasklist=tasklist_id, task=task["id"]).execute()
+            tl_id = task.get("tasklist_id") or tasklist_id or "@default"
+            service.tasks().delete(tasklist=tl_id, task=task["id"]).execute()
             return TasksResult(
                 ok=True,
                 user_message=f"'{task_title}' deleted.",
                 action="delete_task",
-                data={"task_id": task["id"]},
+                data={"task_id": task["id"], "tasklist_id": tl_id},
             )
 
         lines = [f"I found {len(candidates)} matching tasks. Which one?"]
@@ -476,7 +636,7 @@ class TasksAgent:
             action="delete_task",
             data={
                 **data,
-                "tasks": [{"id": t["id"], "title": t.get("title", "")} for t in candidates[:5]],
+                "tasks": [{"id": t["id"], "title": t.get("title", ""), "tasklist_id": t.get("tasklist_id"), "due": t.get("due", "")} for t in candidates[:5]],
             },
             requires_input=True,
             input_prompt="Which one should I delete?",
@@ -510,12 +670,14 @@ class TasksAgent:
         if not service:
             return TasksResult(ok=False, user_message="Google Tasks is not configured.")
 
-        try:
-            default_list = service.tasklists().get(tasklist="@default").execute()
-            tasklist_id = default_list["id"]
-        except Exception as e:
-            logger.error(f"Failed to get default tasklist: {e}")
-            return TasksResult(ok=False, user_message="I couldn't find your default task list.")
+        source_list = data.get("source_list", "")
+        tasklist_id = None
+        if source_list:
+            source_tl = self._find_tasklist(service, source_list)
+            if source_tl:
+                tasklist_id = source_tl["id"]
+            else:
+                return TasksResult(ok=True, user_message=f"I couldn't find a task list named '{source_list}'.", action="move_task", data=data)
 
         target_tl = self._find_tasklist(service, target_list)
         if not target_tl:
@@ -526,7 +688,29 @@ class TasksAgent:
                 data=data,
             )
 
-        candidates = self._search_task_by_title(service, tasklist_id, title)
+        resolved, prev_tasks = self._resolve_selection(data)
+        if not resolved:
+            return TasksResult(ok=True, user_message="I couldn't understand which one you meant. Which one?", action="move_task", data={**data, "tasks": prev_tasks}, requires_input=True, input_prompt="Which one should I move?")
+
+        if data.get("task_id"):
+            tl_id = data.get("tasklist_id") or tasklist_id or "@default"
+            try:
+                task = service.tasks().get(tasklist=tl_id, task=data["task_id"]).execute()
+                task["tasklist_id"] = tl_id
+                candidates = [task]
+            except Exception:
+                candidates = []
+        else:
+            candidates = self._search_task_by_title(service, tasklist_id, data.get("title", ""))
+            due_str = data.get("due", "")
+            if due_str:
+                due_iso = self._build_due_datetime(due_str)
+                if due_iso:
+                    expected_date = due_iso[:10]
+                    filtered = [t for t in candidates if t.get("due", "").startswith(expected_date)]
+                    if filtered:
+                        candidates = filtered
+
         if not candidates:
             return TasksResult(
                 ok=True,
@@ -550,7 +734,20 @@ class TasksAgent:
                     confirmation_prompt=confirm_msg,
                 )
 
-            service.tasks().move(tasklist=tasklist_id, task=task["id"], destinationTasklist=target_tl["id"]).execute()
+            tl_id = task.get("tasklist_id") or tasklist_id or "@default"
+            
+            # Google Tasks API move endpoint is for reordering within the same list. 
+            # To move between lists, we insert in new list and delete from old.
+            if tl_id != target_tl["id"]:
+                try:
+                    new_task = {k: v for k, v in task.items() if k not in ["id", "etag", "selfLink", "position", "updated", "tasklist_id"]}
+                    created = service.tasks().insert(tasklist=target_tl["id"], body=new_task).execute()
+                    service.tasks().delete(tasklist=tl_id, task=task["id"]).execute()
+                    task["id"] = created["id"]
+                except Exception as e:
+                    logger.error(f"Failed to move task across lists: {e}")
+                    return TasksResult(ok=False, user_message="Failed to move the task.")
+
             return TasksResult(
                 ok=True,
                 user_message=f"'{task_title}' moved to '{target_tl['title']}'.",
@@ -567,7 +764,7 @@ class TasksAgent:
             action="move_task",
             data={
                 **data,
-                "tasks": [{"id": t["id"], "title": t.get("title", "")} for t in candidates[:5]],
+                "tasks": [{"id": t["id"], "title": t.get("title", ""), "tasklist_id": t.get("tasklist_id"), "due": t.get("due", "")} for t in candidates[:5]],
             },
             requires_input=True,
             input_prompt="Which one should I move?",

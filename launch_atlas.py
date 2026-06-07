@@ -43,7 +43,7 @@ def _relay_filtered_output(stream):
 
 def ensure_ollama_server(models_path):
     """Restarts Ollama with the correct models directory."""
-    print(f"📦 Setting OLLAMA_MODELS to {models_path}")
+    print(f"Setting OLLAMA_MODELS to {models_path}")
     os.environ["OLLAMA_MODELS"] = models_path
     os.environ["OLLAMA_KEEP_ALIVE"] = "-1"
     os.environ.setdefault("OLLAMA_DEBUG", "0")

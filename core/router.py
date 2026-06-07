@@ -275,11 +275,11 @@ class OllamaToolRouter:
                 "- calendar_freebusy: find a free time slot. data={\"period\": \"afternoon|morning|evening|today|tomorrow\", \"duration_minutes\": int}\n",
                 "- calendar_delete: cancel/delete an event. data={\"query\": event name or keyword}\n",
                 "- calendar_update: move/reschedule an event. data={\"query\": event name, \"new_time\": string, \"new_date\": optional string}\n",
-                "- tasks_create: create a task. data={\"title\": string, \"due\": optional string}\n",
+                "- tasks_create: create a task. data={\"title\": string, \"due\": optional string, \"target_list\": optional string}\n",
                 "- tasks_list: list tasks. data={\"filter\": \"today|completed_today\"}\n",
-                "- tasks_complete: mark a task as completed. data={\"title\": string}\n",
-                "- tasks_delete: delete a task. data={\"title\": string}\n",
-                "- tasks_move: move a task to another list. data={\"title\": string, \"target_list\": string}\n",
+                "- tasks_complete: mark a task as completed. data={\"title\": string, \"due\": optional string, \"target_list\": optional string}\n",
+                "- tasks_delete: delete a task. data={\"title\": string, \"due\": optional string, \"target_list\": optional string}\n",
+                "- tasks_move: move a task to another list. data={\"title\": string, \"target_list\": string, \"source_list\": optional string, \"due\": optional string}\n",
             ]
             rules = [
                 "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
@@ -295,12 +295,12 @@ class OllamaToolRouter:
                 "- For 'find me a free slot', use calendar_freebusy. Extract the period and optional duration.\n",
                 "- For 'cancel my <event>', use calendar_delete with query set to ONLY the core event name. DO NOT include dates, days of the week, or times in the query (e.g., 'cancel my meeting on Thursday' -> query='meeting').\n",
                 "- For 'move/reschedule my <event> to <time>', use calendar_update with query and new_time.\n",
-                "- For 'add X to my tasks' or 'remind me to Y', use tasks_create. Extract the task title and optional due date/time.\n",
+                "- For 'add X to my tasks' or 'remind me to Y', use tasks_create. Extract the task title, optional due date/time, and optional target_list name.\n",
                 "- For 'what are my tasks', 'list my tasks', 'what's on my plate', use tasks_list with filter='today'.\n",
                 "- For 'show me completed tasks', use tasks_list with filter='completed_today'.\n",
-                "- For 'mark X as done/complete' or 'check off X', use tasks_complete.\n",
-                "- For 'delete/remove X task', use tasks_delete.\n",
-                "- For 'move X to Y list', use tasks_move.\n",
+                "- For 'mark X as done/complete' or 'check off X', use tasks_complete. Extract title, optional due date, and optional target_list.\n",
+                "- For 'delete/remove X task', use tasks_delete. Extract the task title, optional due date, and optional target_list name.\n",
+                "- For 'move X to Y list', use tasks_move. Extract the task title, target_list, optional source_list, and optional due date.\n",
             ]
         elif domain == "media":
             tools = [
@@ -476,11 +476,11 @@ class GroqToolRouter(OllamaToolRouter):
                 "- calendar_freebusy: find a free time slot. data={\"period\": \"afternoon|morning|evening|today|tomorrow\", \"duration_minutes\": int}\n",
                 "- calendar_delete: cancel/delete an event. data={\"query\": event name or keyword}\n",
                 "- calendar_update: move/reschedule an event. data={\"query\": event name, \"new_time\": string, \"new_date\": optional string}\n",
-                "- tasks_create: create a task. data={\"title\": string, \"due\": optional string}\n",
+                "- tasks_create: create a task. data={\"title\": string, \"due\": optional string, \"target_list\": optional string}\n",
                 "- tasks_list: list tasks. data={\"filter\": \"today|completed_today\"}\n",
-                "- tasks_complete: mark a task as completed. data={\"title\": string}\n",
-                "- tasks_delete: delete a task. data={\"title\": string}\n",
-                "- tasks_move: move a task to another list. data={\"title\": string, \"target_list\": string}\n",
+                "- tasks_complete: mark a task as completed. data={\"title\": string, \"due\": optional string, \"target_list\": optional string}\n",
+                "- tasks_delete: delete a task. data={\"title\": string, \"due\": optional string, \"target_list\": optional string}\n",
+                "- tasks_move: move a task to another list. data={\"title\": string, \"target_list\": string, \"source_list\": optional string, \"due\": optional string}\n",
             ]
             rules = [
                 "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
@@ -496,12 +496,12 @@ class GroqToolRouter(OllamaToolRouter):
                 "- For 'find me a free slot', use calendar_freebusy. Extract the period and optional duration.\n",
                 "- For 'cancel my <event>', use calendar_delete with query set to ONLY the core event name. DO NOT include dates, days of the week, or times in the query (e.g., 'cancel my meeting on Thursday' -> query='meeting').\n",
                 "- For 'move/reschedule my <event> to <time>', use calendar_update with query and new_time.\n",
-                "- For 'add X to my tasks' or 'remind me to Y', use tasks_create. Extract the task title and optional due date/time.\n",
+                "- For 'add X to my tasks' or 'remind me to Y', use tasks_create. Extract the task title, optional due date/time, and optional target_list name.\n",
                 "- For 'what are my tasks', 'list my tasks', 'what's on my plate', use tasks_list with filter='today'.\n",
                 "- For 'show me completed tasks', use tasks_list with filter='completed_today'.\n",
-                "- For 'mark X as done/complete' or 'check off X', use tasks_complete.\n",
-                "- For 'delete/remove X task', use tasks_delete.\n",
-                "- For 'move X to Y list', use tasks_move.\n",
+                "- For 'mark X as done/complete' or 'check off X', use tasks_complete. Extract title, optional due date, and optional target_list.\n",
+                "- For 'delete/remove X task', use tasks_delete. Extract the task title, optional due date, and optional target_list name.\n",
+                "- For 'move X to Y list', use tasks_move. Extract the task title, target_list, optional source_list, and optional due date.\n",
             ]
         elif domain == "media":
             tools = [
@@ -1003,7 +1003,10 @@ class IntentRouter:
             ),
             KeywordRule(
                 "gmail_archive",
-                [r"^\s*(?:archive|trash|delete)\s+(?:all\s+)?(.+?)\s*[.!?]*$"],
+                [
+                    r"^\s*(?:archive|trash)\s+(?:all\s+)?(.+?)\s*[.!?]*$",
+                    r"^\s*delete\s+(?:all\s+)?(?:emails?|messages?|spam|newsletters?|promotions?)(?:\s+(?:from|about|with)\s+(.+?))?\s*[.!?]*$"
+                ],
                 Intent.GMAIL_BATCH_MODIFY,
                 tool="gmail_batch_modify",
             ),
@@ -1098,7 +1101,8 @@ class IntentRouter:
             KeywordRule(
                 "tasks_delete_fast",
                 [
-                    r"^\s*(?:delete|remove|kill|erase)\s+(?:the\s+|that\s+)?(.+?)\s+task\s*[.!?]*$",
+                    r"^\s*(?:delete|remove|kill|erase)\s+(?:the\s+|that\s+)?(?:task\s+(?:called\s+|named\s+|titled\s+)?)?['\"]?(.+?)['\"]?\s+task\s*[.!?]*$",
+                    r"^\s*(?:delete|remove|kill|erase)\s+(?:the\s+|that\s+)?task\s+(?:called\s+|named\s+|titled\s+)?['\"]?(.+?)['\"]?\s*[.!?]*$",
                 ],
                 Intent.TASKS_DELETE,
                 tool="tasks_delete",
