@@ -21,7 +21,9 @@ LATEST_VIDEO_PATTERNS = [
     r"(?:play\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)(?:\s*[.!?]*$)",
     r"(?:what'?s?\s+the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)(?:\s*[.!?]*$)",
     r"(?:show\s+me\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)(?:\s*[.!?]*$)",
-    r"(?:play\s+)?(?:their\s+)?latest\s+video\s*[.!?]*$",
+    r"(?:play\s+)?(?:their\s+)?(?:latest|newest)\s+video\s*[.!?]*$",
+    r"(?:what'?s?\s+the\s+)?(?:newest|latest)\s+upload\s+(?:from|by)\s+(.+?)(?:\s*[.!?]*$)",
+    r"(?:play\s+)?(?:the\s+)?newest\s+video\s+(?:by|from)\s+(.+?)(?:\s*[.!?]*$)",
 ]
 
 

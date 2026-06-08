@@ -156,32 +156,19 @@ class BrowserService:
 
     def pause_youtube_video(self):
         result = self._mcp.evaluate(
-            "() => { const v = document.querySelector('video'); if (v && !v.paused) { v.pause(); return true; } return false; }"
+            "(() => { const v = document.querySelector('video'); if (v && !v.paused) { v.pause(); return true; } return false; })()"
         )
         return result is True
 
     def toggle_pip(self, enabled=True):
-        js = f"""
-        () => {{
-            const video = document.querySelector('video');
-            if (!video) return false;
-            if ({str(enabled).lower()} && !document.pictureInPictureElement) {{
-                video.requestPictureInPicture().catch(() => {{}});
-                return true;
-            }}
-            if (!{str(enabled).lower()} && document.pictureInPictureElement) {{
-                document.exitPictureInPicture().catch(() => {{}});
-                return true;
-            }}
-            return false;
-        }}
-        """
-        result = self._mcp.evaluate(js)
-        return result is True
+        if enabled:
+            return self.enter_pip()
+        else:
+            return self.exit_pip()
 
     def get_youtube_summary(self):
         js = """
-        () => {
+        (() => {
             const desc = document.querySelector('#description') ||
                          document.querySelector('#description-text') ||
                          document.querySelector('[itemprop="description"]');
@@ -189,35 +176,169 @@ class BrowserService:
             const meta = document.querySelector('meta[name="description"]');
             if (meta) return meta.content;
             return '';
-        }
+        })()
         """
         result = self._mcp.evaluate(js)
         return (result or "").strip()
 
     def navigate_to_channel_videos(self, channel_name):
+        import urllib.parse
+        if channel_name.startswith("@"):
+            url = f"https://www.youtube.com/{channel_name}/videos"
+            self._mcp.navigate(url)
+            # Wait for videos to load (up to 15s)
+            for _ in range(30):
+                time.sleep(0.5)
+                if self.get_visible_videos():
+                    break
+            return True
+
+        # Try direct handle navigation first
         channel_clean = channel_name.strip().replace(" ", "")
         url = f"https://www.youtube.com/@{channel_clean}/videos"
-        return self._mcp.navigate(url)
+        logger.info(f"Navigating to direct handle URL: {url}")
+        self._mcp.navigate(url)
+
+        # Wait up to 15.0s for videos to load
+        videos = None
+        for i in range(30):  # 30 * 0.5s = 15.0s
+            time.sleep(0.5)
+            videos = self.get_visible_videos()
+            if videos:
+                logger.info(f"Direct handle navigation succeeded for: @{channel_clean} (loaded in {0.5 * (i+1)}s)")
+                return True
+
+        # If we have 0 videos, let's verify if this is actually a 404 page
+        title = self.get_page_title()
+        page_text = self.get_page_text()
+        is_404 = "404" in title or "This page isn't available" in page_text or "Try searching for something else" in page_text
+
+        if not is_404:
+            logger.info(f"Direct handle page @{channel_clean} is likely valid (no 404 indicators found). Continuing on page.")
+            return True
+
+        # Direct handle returned 404. Fall back to search for resolving correct handle.
+        logger.info(f"Direct handle @{channel_clean} returned 404. Searching YouTube for handle...")
+        search_query = urllib.parse.quote_plus(channel_name)
+        search_url = f"https://www.youtube.com/results?search_query={search_query}"
+        self._mcp.navigate(search_url)
+        time.sleep(2.5)
+
+        # Extract first channel handle containing /@
+        js = """
+        (() => {
+            const links = document.querySelectorAll('a[href*="/@"]');
+            for (const link of links) {
+                const href = link.getAttribute('href');
+                if (href) {
+                    const match = href.match(/\/(@[a-zA-Z0-9_\\-\\.]+)/);
+                    if (match) return match[1];
+                }
+            }
+            return null;
+        })()
+        """
+        handle = self._mcp.evaluate(js)
+        if handle:
+            logger.info(f"Resolved channel handle via search results: {handle}")
+            url = f"https://www.youtube.com/{handle}/videos"
+            self._mcp.navigate(url)
+            # Wait for videos to load
+            for _ in range(10):
+                time.sleep(0.5)
+                if self.get_visible_videos():
+                    break
+            return True
+        else:
+            logger.warning(f"Could not resolve handle for '{channel_name}', continuing with original URL")
+            url = f"https://www.youtube.com/@{channel_clean}/videos"
+            self._mcp.navigate(url)
+            return False
+
+    def sort_by_date_added(self):
+        js = """
+        (() => {
+            const sortButtons = document.querySelectorAll('[aria-label="Sort by"], #sort-button, yt-sort-filter-sub-renderer');
+            for (const btn of sortButtons) {
+                if (btn.offsetParent !== null) {
+                    btn.click();
+                    break;
+                }
+            }
+            setTimeout(() => {
+                const options = document.querySelectorAll('ytd-menu-service-item-renderer, tp-yt-paper-item, yt-formatted-string');
+                for (const opt of options) {
+                    const text = (opt.innerText || opt.textContent || '').trim();
+                    if (text.includes('Date added (newest)') || text === 'Latest' || text === 'Newest') {
+                        opt.click();
+                        break;
+                    }
+                }
+            }, 300);
+            return true;
+        })()
+        """
+        result = self._mcp.evaluate(js)
+        return result is True
 
     def get_visible_videos(self):
         js = """
-        () => {
+        (() => {
             const videos = [];
-            const items = document.querySelectorAll('ytd-rich-item-renderer, ytd-video-renderer');
+            const seenUrls = new Set();
+            let items = document.querySelectorAll('ytd-rich-item-renderer, ytd-video-renderer, yt-lockup-view-model, .ytLockupViewModelHost, ytd-grid-video-renderer');
+            if (items.length === 0) {
+                const anchors = document.querySelectorAll('a[href*="/watch?v="]');
+                const uniqueContainers = new Set();
+                for (const a of anchors) {
+                    const container = a.closest('ytd-rich-item-renderer, ytd-video-renderer, yt-lockup-view-model, ytd-grid-video-renderer, ytd-rich-grid-media') || a.parentElement;
+                    if (container) uniqueContainers.add(container);
+                }
+                items = Array.from(uniqueContainers);
+            }
             for (const item of items) {
-                const anchor = item.querySelector('a#thumbnail');
+                const anchor = item.querySelector('a[href*="/watch?v="]');
                 const href = anchor ? anchor.getAttribute('href') : '';
                 if (!href || href.includes('/shorts/')) continue;
-                const titleEl = item.querySelector('#video-title');
-                const title = titleEl ? (titleEl.innerText || titleEl.textContent || '').trim() : '';
-                const timeEl = item.querySelector('span.ytd-thumbnail-overlay-time-status-renderer, span.ytd-badge-supported-renderer');
+                
+                const fullUrl = 'https://www.youtube.com' + href;
+                if (seenUrls.has(fullUrl)) continue;
+                
+                let title = '';
+                const titleEl = item.querySelector('.ytLockupMetadataViewModelTitle, #video-title, h3');
+                if (titleEl) {
+                    title = (titleEl.innerText || titleEl.textContent || '').trim();
+                } else if (anchor) {
+                    title = (anchor.innerText || anchor.textContent || '').trim();
+                }
+                
+                // Find duration in the thumbnail overlays first to prevent picking up other unrelated badge numbers
+                const overlayEl = item.querySelector('yt-thumbnail-overlay-time-status-renderer, yt-thumbnail-badge-view-model, ytd-thumbnail-overlay-time-status-renderer, .ytd-thumbnail-overlay-time-status-renderer');
+                const timeEl = overlayEl ? overlayEl.querySelector('badge-shape, .ytBadgeShapeText, span') : item.querySelector('badge-shape, .ytBadgeShapeText, span.ytd-thumbnail-overlay-time-status-renderer, span.ytd-badge-supported-renderer');
                 const duration = timeEl ? (timeEl.innerText || timeEl.textContent || '').trim() : '';
+                
                 if (duration) {
                     const parts = duration.split(':').map(Number);
-                    const secs = parts.length === 2 ? parts[0]*60 + parts[1] : parts[0];
-                    if (secs < 60) continue;
+                    let secs = 0;
+                    if (parts.length === 3) {
+                        secs = parts[0]*3600 + parts[1]*60 + parts[2];
+                    } else if (parts.length === 2) {
+                        secs = parts[0]*60 + parts[1];
+                    } else {
+                        secs = parts[0];
+                    }
+                    if (!isNaN(secs) && secs < 60) continue;
                 }
-                const metaEls = item.querySelectorAll('#metadata-line span');
+                
+                const img = item.querySelector('img.yt-core-image, img.ytCoreImageHost, img#img, img');
+                const thumbnail = img ? (img.getAttribute('src') || img.getAttribute('data-thumb') || '') : '';
+                
+                // Exclude spans inside headers/titles when looking for relative upload time metadata
+                let metaEls = Array.from(item.querySelectorAll('#metadata-line span, .ytContentMetadataViewModelMetadataText'));
+                if (metaEls.length === 0) {
+                    metaEls = Array.from(item.querySelectorAll('span')).filter(el => !el.closest('h3, .ytLockupMetadataViewModelTitle, #video-title'));
+                }
+                
                 let relativeTime = '';
                 for (const el of metaEls) {
                     const txt = (el.innerText || el.textContent || '').trim();
@@ -226,10 +347,12 @@ class BrowserService:
                         break;
                     }
                 }
-                videos.push({ title, url: 'https://www.youtube.com' + href, relativeTime });
+                
+                videos.push({ title, url: fullUrl, relativeTime, thumbnail });
+                seenUrls.add(fullUrl);
             }
             return JSON.stringify(videos.slice(0, 5));
-        }
+        })()
         """
         result = self._mcp.evaluate(js)
         if result:
@@ -241,10 +364,10 @@ class BrowserService:
 
     def click_first_video(self):
         js = """
-        () => {
+        (() => {
             const items = document.querySelectorAll('ytd-rich-item-renderer, ytd-video-renderer');
             for (const item of items) {
-                const anchor = item.querySelector('a#thumbnail');
+                const anchor = item.querySelector('a[href*="/watch?v="]');
                 if (anchor) {
                     const href = anchor.getAttribute('href');
                     if (href && !href.includes('/shorts/')) {
@@ -254,69 +377,176 @@ class BrowserService:
                 }
             }
             return false;
-        }
+        })()
         """
         result = self._mcp.evaluate(js)
         return result is True
 
-    def minimize_browser(self):
+    def minimize_browser_os(self):
         js = """
-        () => {
-            if (typeof window !== 'undefined' && window.windowControl) {
+        (() => {
+            if (typeof window !== 'undefined' && window.windowControl && window.windowControl.minimize) {
                 window.windowControl.minimize();
                 return true;
             }
             return false;
-        }
+        })()
         """
         result = self._mcp.evaluate(js)
         return result is True
 
-    def enter_pip(self):
+    def restore_browser_os(self):
         js = """
-        () => {
-            const video = document.querySelector('video');
-            if (video && !document.pictureInPictureElement) {
-                video.requestPictureInPicture().catch(() => {});
+        (() => {
+            if (typeof window !== 'undefined' && window.windowControl && window.windowControl.restore) {
+                window.windowControl.restore();
                 return true;
             }
             return false;
-        }
+        })()
         """
         result = self._mcp.evaluate(js)
         return result is True
 
+    def is_in_pip(self):
+        js = """
+        (() => {
+            return !!document.pictureInPictureElement;
+        })()
+        """
+        return self._mcp.evaluate(js) is True
+
+    def enter_pip(self, timeout=8.0):
+        start_time = time.time()
+        while time.time() - start_time < timeout:
+            if self.is_in_pip():
+                logger.info("Already in Picture-in-Picture mode.")
+                return True
+
+            # Try direct PiP call first (sometimes works if page has residual activation)
+            js_direct = """
+            (() => {
+                const v = document.querySelector('video');
+                if (!v) return 'no_video';
+                window.__pip_ready = false;
+                window.__pip_err = null;
+                v.requestPictureInPicture()
+                    .then(() => { window.__pip_ready = true; })
+                    .catch(e => { window.__pip_err = e.toString(); });
+                return 'ok';
+            })()
+            """
+            status = self._mcp.evaluate(js_direct)
+            if status == 'no_video':
+                time.sleep(0.5)
+                continue
+
+            # Poll briefly for direct PiP success
+            t0 = time.time()
+            while time.time() - t0 < 1.0:
+                time.sleep(0.15)
+                if self.is_in_pip():
+                    logger.info("PiP activated via direct call")
+                    return True
+
+            # Direct call failed; set up click handler and click at viewport center
+            err = self._mcp.evaluate("window.__pip_err")
+            logger.info(f"Direct PiP failed ({err}), trying click-triggered PiP")
+
+            import json
+            pos_raw = self._mcp.evaluate("JSON.stringify({l: window.screenLeft || window.screenX || 0, t: window.screenTop || window.screenY || 0, w: window.innerWidth, h: window.innerHeight})")
+            pos = json.loads(pos_raw) if pos_raw and pos_raw != 'null' else {'l': 0, 't': 0, 'w': 800, 'h': 600}
+            cx, cy = pos['l'] + pos['w'] // 2, pos['t'] + pos['h'] // 2
+
+            js_click = """
+            (() => {
+                const v = document.querySelector('video');
+                if (!v) return 'no_video';
+                window.__pip_ready = false;
+                window.__pip_err = null;
+                document.addEventListener('click', () => {
+                    const v2 = document.querySelector('video');
+                    if (v2) {
+                        v2.requestPictureInPicture()
+                            .then(() => { window.__pip_ready = true; })
+                            .catch(e => { window.__pip_err = e.toString(); });
+                    }
+                }, { once: true });
+                return 'ready';
+            })()
+            """
+            self._mcp.evaluate(js_click)
+            time.sleep(0.15)
+            self._mcp.click_at(cx, cy)
+
+            t1 = time.time()
+            while time.time() - t1 < 2.5:
+                time.sleep(0.15)
+                if self.is_in_pip():
+                    logger.info(f"PiP activated via click at ({cx},{cy})")
+                    return True
+
+            click_err = self._mcp.evaluate("window.__pip_err")
+            if click_err:
+                logger.info(f"Click-triggered PiP failed ({click_err}), retrying...")
+                time.sleep(0.3)
+            else:
+                time.sleep(0.5)
+
+        logger.warning("Failed to enter Picture-in-Picture mode within timeout.")
+        return self.is_in_pip()
+
     def exit_pip(self):
         js = """
-        () => {
+        (() => {
             if (document.pictureInPictureElement) {
                 document.exitPictureInPicture().catch(() => {});
                 return true;
             }
             return false;
-        }
+        })()
         """
-        result = self._mcp.evaluate(js)
-        return result is True
+        self._mcp.evaluate(js)
+        for _ in range(5):
+            if not self.is_in_pip():
+                return True
+            time.sleep(0.2)
+        return False
 
     def click_next_video(self):
         js = """
-        () => {
+        (() => {
             const btn = document.querySelector('a.ytp-next-button');
             if (btn) { btn.click(); return true; }
             return false;
-        }
+        })()
         """
         result = self._mcp.evaluate(js)
         return result is True
 
     def click_prev_video(self):
         js = """
-        () => {
+        (() => {
             const btn = document.querySelector('a.ytp-prev-button');
             if (btn) { btn.click(); return true; }
             return false;
-        }
+        })()
         """
         result = self._mcp.evaluate(js)
         return result is True
+
+    def get_youtube_playback_state(self):
+        js = """
+        (() => {
+            const video = document.querySelector('video');
+            if (!video) return 'no_video';
+            return {
+                paused: video.paused,
+                ended: video.ended,
+                currentTime: video.currentTime,
+                duration: video.duration
+            };
+        })()
+        """
+        result = self._mcp.evaluate(js)
+        return result

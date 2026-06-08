@@ -148,7 +148,14 @@ class BrowserOSMCPClient:
         try:
             image_data = result
             if isinstance(result, dict):
-                image_data = result.get("content", result.get("data", ""))
+                content = result.get("content")
+                if isinstance(content, list) and len(content) > 0:
+                    first = content[0]
+                    if isinstance(first, dict):
+                        image_data = first.get("data", first.get("text", ""))
+                else:
+                    image_data = result.get("data", result.get("content", ""))
+            
             if isinstance(image_data, str):
                 import base64
                 image_bytes = base64.b64decode(image_data)
@@ -179,6 +186,13 @@ class BrowserOSMCPClient:
             logger.warning("BrowserOS click expects an element id from take_snapshot")
             return False
         result = self._call_tool("click", {"page": page_id, "element": element})
+        return result is not None
+
+    def click_at(self, x, y):
+        page_id = self._get_active_page_id()
+        if page_id is None:
+            return False
+        result = self._call_tool("click_at", {"page": page_id, "x": x, "y": y})
         return result is not None
 
     def evaluate(self, script):

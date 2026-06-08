@@ -419,6 +419,9 @@ body.atlas-ui {
 .hot-mic-pulse .v-bar:nth-child(9) { animation-delay: 0.8s; }
 @keyframes hotMicPulse { 0%, 100% { opacity: 0.3; height: 5px; } 50% { opacity: 1; height: 25px; } }
 
+#pip-pill.ok { color: var(--accent-cyan); opacity: 1; }
+#pip-pill:not(.ok) { opacity: 0.5; }
+
 .analyzing-tag { font-size: 11px; letter-spacing: 4px; opacity: 0.4; margin-top: 30px; font-weight: 600; }
 
 .bottom-command-bar { position: absolute; bottom: 0; width: 360px; }

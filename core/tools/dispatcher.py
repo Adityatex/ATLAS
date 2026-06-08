@@ -177,6 +177,7 @@ class TaskDispatcher:
 
             # Final Action: Start Playback
             if result.action == "play_video":
+                core.start_youtube_playback()
                 if not core.browser_service.is_running: core.browser_service.start()
                 if result.data.get("url"):
                     # Check if we are already on the right page
@@ -319,26 +320,43 @@ class TaskDispatcher:
 
             channel_clean = channel.strip()
             core.browser_service.navigate_to_channel_videos(channel_clean)
-            time.sleep(3.0)
+            time.sleep(1.0)
 
+            # Get videos immediately (since standard sorting on YouTube is Latest by default)
             videos = core.browser_service.get_visible_videos()
+            if not videos:
+                logger.info("No videos visible initially. Attempting sort...")
+                core.browser_service.sort_by_date_added()
+                time.sleep(3.0)
+                videos = core.browser_service.get_visible_videos()
+
             logger.info(f"Found {len(videos)} visible videos")
 
-            if not videos:
-                core.speaker.speak(f"I couldn't find any videos from {channel}.")
-                core.wake_engine.resume()
-                return
-
-            best = videos[0]
+            best = None
+            if videos:
+                best = videos[0]
+            else:
+                logger.info("Browser route returned 0 videos. Triggering API Fallback...")
+                api_video = TaskDispatcher.youtube_api_fallback(channel)
+                if api_video:
+                    logger.info(f"API Fallback succeeded: found '{api_video['title']}'")
+                    # Hand the URL back to BrowserOS to navigate directly
+                    core.browser_service.navigate(api_video["url"])
+                    best = api_video
+                else:
+                    core.speaker.speak(f"I couldn't find any videos from {channel}.")
+                    core.wake_engine.resume()
+                    return
             title = best.get("title", "Untitled")
             relative_time = best.get("relativeTime", "recently")
             video_url = best.get("url", "")
+            thumbnail = best.get("thumbnail", "")
 
             tts_message = f"{channel}'s latest video is '{title}', uploaded {relative_time}. Play it?"
             core.active_context = {
                 "task": "youtube_hot_mic",
                 "text": f"Play the latest video from {channel}",
-                "data": {"url": video_url, "title": title, "channel": channel},
+                "data": {"url": video_url, "title": title, "channel": channel, "thumbnail": thumbnail, "relative_time": relative_time},
             }
 
             core.hud.set_pending_action(
@@ -348,6 +366,8 @@ class TaskDispatcher:
                 preview=f"{title} ({relative_time})",
                 target="YouTube",
             )
+
+            core.hud.set_browser(status="results", target="YouTube", result=f"Showing: {title}", pip=False)
 
             if not (stop_event and stop_event.is_set()):
                 core.speaker.speak(core._naturalize(tts_message))
@@ -360,20 +380,135 @@ class TaskDispatcher:
             core.wake_engine.resume()
 
     @staticmethod
+    def _extract_video_id(url):
+        m = re.search(r"(?:v=|youtu\.be/|embed/|shorts/)([a-zA-Z0-9_-]{11})", url)
+        return m.group(1) if m else ""
+
+    @staticmethod
+    def _find_browseros_windows(core):
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+
+        chrome_pids = set()
+
+        # Strategy 1: get PID from the tracked BrowserOS process
+        if core.browseros_mcp._proc and core.browseros_mcp._proc.pid:
+            chrome_pids.add(core.browseros_mcp._proc.pid)
+
+        # Strategy 2: find all chrome/chromium process PIDs
+        import psutil
+        browseros_exe = core.config.get("browseros", {}).get("executable_path", "")
+        exe_names = set()
+        if browseros_exe:
+            exe_names.add(Path(browseros_exe).name.lower())
+        exe_names.update(["chrome.exe", "chromium.exe", "msedge.exe"])
+        for proc in psutil.process_iter(["pid", "name"]):
+            pname = (proc.info["name"] or "").lower()
+            for en in exe_names:
+                if pname == en or pname.replace(".exe", "") == en.replace(".exe", ""):
+                    chrome_pids.add(proc.info["pid"])
+                    break
+
+        # Strategy 3: Win32 EnumWindows to find any top-level window owned by a chrome PID
+        matches = []
+        EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def enum_callback(hwnd, lParam):
+            w_pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(w_pid))
+            if w_pid.value in chrome_pids:
+                length = user32.GetWindowTextLengthW(hwnd) + 1
+                buf = ctypes.create_unicode_buffer(length)
+                user32.GetWindowTextW(hwnd, buf, length)
+                if buf.value or not matches:
+                    matches.append(hwnd)
+            return True
+
+        callback = EnumWindowsProc(enum_callback)
+        user32.EnumWindows(callback, 0)
+
+        if matches:
+            import pygetwindow as gw
+            wins = []
+            for hwnd in matches:
+                try:
+                    wins.append(gw.Window(hwnd))
+                except Exception:
+                    pass
+            if wins:
+                return wins
+
+        # Strategy 4: title-based — any visible window whose title suggests BrowserOS
+        import pygetwindow as gw
+        all_wins = gw.getWindowsWithTitle("")
+        title_keywords = ["youtube", "browseros", "browser os", "chromium", "google chrome"]
+        title_matches = []
+        for w in all_wins:
+            if not hasattr(w, '_hWnd'):
+                continue
+            wt = (w.title or "").lower()
+            if any(kw in wt for kw in title_keywords):
+                title_matches.append(w)
+
+        return title_matches
+
+    @staticmethod
+    def _minimize_browseros(core):
+        if core.browser_service.minimize_browser_os():
+            return True
+        try:
+            wins = TaskDispatcher._find_browseros_windows(core)
+            if wins:
+                wins[0].minimize()
+                return True
+        except Exception:
+            pass
+        logger.warning("Could not minimize BrowserOS window")
+        return False
+
+    @staticmethod
+    def _restore_browseros(core):
+        if core.browser_service.restore_browser_os():
+            return True
+        try:
+            wins = TaskDispatcher._find_browseros_windows(core)
+            if wins:
+                win = wins[0]
+                if win.isMinimized:
+                    win.restore()
+                win.activate()
+                return True
+        except Exception:
+            pass
+        logger.warning("Could not restore BrowserOS window")
+        return False
+
+    @staticmethod
+    def _build_playback_url(video_url):
+        video_id = TaskDispatcher._extract_video_id(video_url)
+        if video_id:
+            return f"https://www.youtube.com/watch?v={video_id}&autoplay=1"
+        return video_url
+
+    @staticmethod
     def process_youtube_play_pip(core, video_url, stop_event=None):
         try:
             logger.info(f"YouTube play_pip started: url={video_url}")
+            core.start_youtube_playback()
             if not core.browser_service.is_running:
                 core.browser_service.start()
 
-            core.browser_service.navigate(video_url)
+            play_url = TaskDispatcher._build_playback_url(video_url)
+            core.browser_service.navigate(play_url)
             time.sleep(2.0)
             core.browser_service.play_youtube_video()
-            time.sleep(0.5)
+            time.sleep(0.2)
             core.browser_service.enter_pip()
-            time.sleep(0.3)
 
-            core.hud.set_browser(status="executing", target="YouTube", result="Playing in PiP")
+            TaskDispatcher._minimize_browseros(core)
+
+            core.hud.set_browser(status="executing", target="YouTube", result="Playing in PiP", pip=True)
             if not (stop_event and stop_event.is_set()):
                 core.speaker.speak("Playing.")
         except Exception as e:
@@ -386,6 +521,7 @@ class TaskDispatcher:
     def process_youtube_stay_results(core, stop_event=None):
         try:
             logger.info("YouTube stay_results: leaving results page visible, closing mic.")
+            core.stop_youtube_playback()
             core.hud.clear_pending_action()
             if not (stop_event and stop_event.is_set()):
                 core.speaker.speak("Alright.")
@@ -396,10 +532,14 @@ class TaskDispatcher:
     def process_youtube_pause(core, stop_event=None):
         try:
             logger.info("YouTube pause started")
+            core.stop_youtube_playback()
             core.browser_service.pause_youtube_video()
             time.sleep(0.3)
             core.browser_service.exit_pip()
-            core.hud.set_browser(status="paused", target="YouTube", result="Paused")
+
+            TaskDispatcher._restore_browseros(core)
+
+            core.hud.set_browser(status="paused", target="YouTube", result="Paused", pip=False)
             if not (stop_event and stop_event.is_set()):
                 core.speaker.speak("Paused.")
         except Exception as e:
@@ -411,10 +551,14 @@ class TaskDispatcher:
     def process_youtube_resume(core, stop_event=None):
         try:
             logger.info("YouTube resume started")
+            core.start_youtube_playback()
             core.browser_service.play_youtube_video()
             time.sleep(0.3)
             core.browser_service.enter_pip()
-            core.hud.set_browser(status="executing", target="YouTube", result="Playing in PiP")
+
+            TaskDispatcher._minimize_browseros(core)
+
+            core.hud.set_browser(status="executing", target="YouTube", result="Playing in PiP", pip=True)
             if not (stop_event and stop_event.is_set()):
                 core.speaker.speak("Resuming.")
         except Exception as e:
@@ -427,9 +571,9 @@ class TaskDispatcher:
         try:
             logger.info("YouTube next video started")
             core.browser_service.click_next_video()
-            time.sleep(1.0)
+            time.sleep(1.5)
             core.browser_service.play_youtube_video()
-            core.hud.set_browser(status="executing", target="YouTube", result="Next video")
+            core.hud.set_browser(status="executing", target="YouTube", result="Next video", pip=True)
             if not (stop_event and stop_event.is_set()):
                 core.speaker.speak("Skipping to next.")
         except Exception as e:
@@ -442,9 +586,9 @@ class TaskDispatcher:
         try:
             logger.info("YouTube previous video started")
             core.browser_service.click_prev_video()
-            time.sleep(1.0)
+            time.sleep(1.5)
             core.browser_service.play_youtube_video()
-            core.hud.set_browser(status="executing", target="YouTube", result="Previous video")
+            core.hud.set_browser(status="executing", target="YouTube", result="Previous video", pip=True)
             if not (stop_event and stop_event.is_set()):
                 core.speaker.speak("Going back.")
         except Exception as e:
@@ -535,3 +679,248 @@ class TaskDispatcher:
                 core.speaker.speak(core._naturalize(result.user_message))
         finally:
             TaskDispatcher.finalize_task_flow(core, stop_event)
+
+    @staticmethod
+    def youtube_api_fallback(channel_name):
+        # Primary Fallback: Public RSS Feed (No API keys or auth required, immune to 401s)
+        try:
+            import requests
+            import xml.etree.ElementTree as ET
+            
+            handle = channel_name.strip()
+            if not handle.startswith('@'):
+                handle_for_url = '@' + handle.replace(" ", "")
+            else:
+                handle_for_url = handle
+                
+            logger.info(f"API Fallback (RSS): Resolving channel ID for {handle_for_url}...")
+            
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            }
+            
+            channel_id = None
+            try:
+                r = requests.get(f"https://www.youtube.com/{handle_for_url}", headers=headers, timeout=5)
+                if r.status_code == 200:
+                    html = r.text
+                    match = re.search(r'<meta[^>]*itemprop="channelId"[^>]*content="([^"]+)"', html)
+                    if match:
+                        channel_id = match.group(1)
+                    if not channel_id:
+                        match_canon = re.search(r'<link[^>]*rel="canonical"[^>]*href="https://www.youtube.com/channel/([^"]+)"', html)
+                        if match_canon:
+                            channel_id = match_canon.group(1)
+                    if not channel_id:
+                        match_uc = re.search(r'"channelId":"(UC[a-zA-Z0-9_-]{22})"', html)
+                        if match_uc:
+                            channel_id = match_uc.group(1)
+            except Exception as e:
+                logger.warning(f"API Fallback (RSS): Handle page fetch failed: {e}")
+                
+            # Fallback to search results parsing if direct handle page failed
+            if not channel_id:
+                logger.info("API Fallback (RSS): Direct handle page failed. Searching channel via YouTube search...")
+                try:
+                    search_q = urllib.parse.quote_plus(channel_name)
+                    r_search = requests.get(f"https://www.youtube.com/results?search_query={search_q}", headers=headers, timeout=5)
+                    if r_search.status_code == 200:
+                        match_uc = re.search(r'"channelId":"(UC[a-zA-Z0-9_-]{22})"', r_search.text)
+                        if match_uc:
+                            channel_id = match_uc.group(1)
+                except Exception as e:
+                    logger.warning(f"API Fallback (RSS): YouTube search failed: {e}")
+                    
+            if channel_id:
+                logger.info(f"API Fallback (RSS): Resolved channel ID '{channel_id}'. Fetching RSS feed...")
+                feed_url = f"https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
+                r_feed = requests.get(feed_url, timeout=5)
+                if r_feed.status_code == 200:
+                    root = ET.fromstring(r_feed.text)
+                    ns = {
+                        'atom': 'http://www.w3.org/2005/Atom',
+                        'yt': 'http://www.youtube.com/xml/schemas/2015',
+                        'media': 'http://search.yahoo.com/mrss/'
+                    }
+                    
+                    for entry in root.findall('atom:entry', ns):
+                        video_id = entry.find('yt:videoId', ns).text
+                        link_el = entry.find('atom:link', ns)
+                        video_url = link_el.attrib['href'] if link_el is not None else f"https://www.youtube.com/watch?v={video_id}"
+                        
+                        # Disqualify Shorts (they typically have /shorts/ in url)
+                        if "/shorts/" in video_url:
+                            continue
+                            
+                        title = entry.find('atom:title', ns).text
+                        published = entry.find('atom:published', ns).text
+                        
+                        media_group = entry.find('media:group', ns)
+                        thumbnail = ""
+                        if media_group is not None:
+                            thumb_el = media_group.find('media:thumbnail', ns)
+                            if thumb_el is not None:
+                                thumbnail = thumb_el.attrib['url']
+                                
+                        relative_time = TaskDispatcher._format_published_at(published)
+                        
+                        logger.info(f"API Fallback (RSS) succeeded: found '{title}'")
+                        return {
+                            "title": title,
+                            "url": video_url,
+                            "thumbnail": thumbnail,
+                            "relativeTime": relative_time
+                        }
+            else:
+                logger.warning("API Fallback (RSS): Could not resolve channel ID.")
+                
+        except Exception as e:
+            logger.error(f"API Fallback (RSS) failed: {e}")
+            
+        # Secondary Backup: Standard Google YouTube Data API v3
+        logger.info("Falling back to YouTube Data API v3 (primary fallback failed)...")
+        api_key = os.environ.get("GOOGLE_API_KEY")
+        if not api_key:
+            logger.warning("No GOOGLE_API_KEY found in environment. API fallback disabled.")
+            return None
+        
+        try:
+            import requests
+            search_url = "https://www.googleapis.com/youtube/v3/search"
+            
+            # Step 1: Search for the channel to get channelId
+            params = {
+                "part": "snippet",
+                "q": channel_name,
+                "type": "channel",
+                "maxResults": 1,
+                "key": api_key
+            }
+            r = requests.get(search_url, params=params, timeout=10)
+            r.raise_for_status()
+            res = r.json()
+            items = res.get("items", [])
+            
+            channel_id = None
+            if items:
+                channel_id = items[0]["id"]["channelId"]
+                logger.info(f"API Fallback: Found channelId '{channel_id}' for '{channel_name}'")
+            else:
+                logger.info(f"API Fallback: No channel items found for '{channel_name}', searching videos directly")
+                params = {
+                    "part": "snippet",
+                    "q": channel_name,
+                    "type": "video",
+                    "order": "date",
+                    "maxResults": 5,
+                    "key": api_key
+                }
+                r = requests.get(search_url, params=params, timeout=10)
+                r.raise_for_status()
+                res = r.json()
+                items = res.get("items", [])
+            
+            # Step 2: Fetch latest videos from channelId
+            if channel_id:
+                params = {
+                    "part": "snippet",
+                    "channelId": channel_id,
+                    "order": "date",
+                    "type": "video",
+                    "maxResults": 5,
+                    "key": api_key
+                }
+                r = requests.get(search_url, params=params, timeout=10)
+                r.raise_for_status()
+                res = r.json()
+                items = res.get("items", [])
+            
+            if not items:
+                logger.warning("API Fallback: No videos found.")
+                return None
+            
+            # Step 3: Filter out Shorts by checking their duration via videos.list
+            video_ids = [item["id"]["videoId"] for item in items if "videoId" in item.get("id", {})]
+            if not video_ids:
+                return None
+                
+            videos_url = "https://www.googleapis.com/youtube/v3/videos"
+            params = {
+                "part": "contentDetails,snippet",
+                "id": ",".join(video_ids),
+                "key": api_key
+            }
+            r = requests.get(videos_url, params=params, timeout=10)
+            r.raise_for_status()
+            details = r.json().get("items", [])
+            
+            # Parse duration and select true latest non-Short video
+            for video in details:
+                duration_str = video["contentDetails"]["duration"]
+                duration_sec = TaskDispatcher._parse_iso8601_duration(duration_str)
+                if duration_sec < 60:
+                    logger.info(f"API Fallback: Disqualifying Short '{video['snippet']['title']}' (duration: {duration_sec}s)")
+                    continue
+                
+                title = video["snippet"]["title"]
+                video_url = f"https://www.youtube.com/watch?v={video['id']}"
+                thumbnail = video["snippet"].get("thumbnails", {}).get("high", {}).get("url", "")
+                relative_time = TaskDispatcher._format_published_at(video["snippet"]["publishedAt"])
+                
+                return {
+                    "title": title,
+                    "url": video_url,
+                    "thumbnail": thumbnail,
+                    "relativeTime": relative_time
+                }
+                
+        except Exception as e:
+            logger.error(f"API Fallback failed with error: {e}")
+            
+        return None
+
+    @staticmethod
+    def _parse_iso8601_duration(duration_str):
+        import re
+        pattern = re.compile(r'PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?')
+        match = pattern.match(duration_str)
+        if not match:
+            return 0
+        hours = int(match.group(1) or 0)
+        minutes = int(match.group(2) or 0)
+        seconds = int(match.group(3) or 0)
+        return hours * 3600 + minutes * 60 + seconds
+
+    @staticmethod
+    def _format_published_at(published_at_str):
+        try:
+            from datetime import datetime, timezone
+            # Support both ISO formats (Z and timezone offsets like +00:00)
+            date_str = published_at_str.replace("Z", "+00:00")
+            dt = datetime.fromisoformat(date_str)
+            now = datetime.now(timezone.utc)
+            diff = now - dt
+            
+            if diff.days > 365:
+                years = diff.days // 365
+                return f"{years} year{'s' if years > 1 else ''} ago"
+            if diff.days > 30:
+                months = diff.days // 30
+                return f"{months} month{'s' if months > 1 else ''} ago"
+            if diff.days > 7:
+                weeks = diff.days // 7
+                return f"{weeks} week{'s' if weeks > 1 else ''} ago"
+            if diff.days > 0:
+                return f"{diff.days} day{'s' if diff.days > 1 else ''} ago"
+            
+            hours = diff.seconds // 3600
+            if hours > 0:
+                return f"{hours} hour{'s' if hours > 1 else ''} ago"
+            
+            minutes = diff.seconds // 60
+            if minutes > 0:
+                return f"{minutes} minute{'s' if minutes > 1 else ''} ago"
+            
+            return "just now"
+        except Exception:
+            return "recently"

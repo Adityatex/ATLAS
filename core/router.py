@@ -310,8 +310,10 @@ class OllamaToolRouter:
             ]
             if include_youtube:
                 tools.append("- youtube_play: play YouTube videos. data={\"action\":\"play\",\"query\": string}\n")
+                tools.append("- youtube_search_latest: search for and play the latest video/upload from a channel. data={\"channel\": string}\n")
             rules = [
-                "- Any request starting with \"play\", \"put on\", or asking for music MUST route to spotify_play.\n",
+                "- Any request starting with \"play\", \"put on\", or asking for music MUST route to spotify_play, UNLESS it refers to a video, channel, upload, or youtube.\n",
+                "- If the request explicitly mentions 'video', 'latest video', 'newest video', 'upload', 'channel', or 'youtube', or references a YouTube channel (e.g. Donut, BigTime, Linus Tech Tips), you MUST NOT route to spotify_play. Instead, route to youtube_search_latest (for latest/newest/recent uploads) or youtube_play (for general video search/play).\n",
                 "- Understand casual phrasing. Example: \"It's been a long day, put on some Childish Gambino\" => spotify_play with query \"Childish Gambino\", type \"artist\".\n",
                 "- For mood/genre/vibe requests (chill, study, workout, focus, sleep, relax, sad, happy, lazy, lo-fi, etc.), use type=\"playlist\".\n",
                 "- For album requests, use type=\"album\". Example: \"Play Hurry Up Tomorrow by The Weeknd\" => query=\"Hurry Up Tomorrow\", type=\"album\", artist=\"The Weeknd\".\n",
@@ -511,8 +513,10 @@ class GroqToolRouter(OllamaToolRouter):
             ]
             if include_youtube:
                 tools.append("- youtube_play: play YouTube videos. data={\"action\":\"play\",\"query\": string}\n")
+                tools.append("- youtube_search_latest: search for and play the latest video/upload from a channel. data={\"channel\": string}\n")
             rules = [
-                "- Any request starting with \"play\", \"put on\", or asking for music MUST route to spotify_play.\n",
+                "- Any request starting with \"play\", \"put on\", or asking for music MUST route to spotify_play, UNLESS it refers to a video, channel, upload, or youtube.\n",
+                "- If the request explicitly mentions 'video', 'latest video', 'newest video', 'upload', 'channel', or 'youtube', or references a YouTube channel (e.g. Donut, BigTime, Linus Tech Tips), you MUST NOT route to spotify_play. Instead, route to youtube_search_latest (for latest/newest/recent uploads) or youtube_play (for general video search/play).\n",
                 "- Understand casual phrasing. Example: \"It's been a long day, put on some Childish Gambino\" => spotify_play with query \"Childish Gambino\", type \"artist\".\n",
                 "- For mood/genre/vibe requests (chill, study, workout, focus, sleep, relax, sad, happy, lazy, lo-fi, etc.), use type=\"playlist\".\n",
                 "- For album requests, use type=\"album\". Example: \"Play Hurry Up Tomorrow by The Weeknd\" => query=\"Hurry Up Tomorrow\", type=\"album\", artist=\"The Weeknd\".\n",
@@ -806,11 +810,12 @@ class IntentRouter:
             KeywordRule(
                 "youtube_latest_video",
                 [
-                    r"^\s*(?:play\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
-                    r"^\s*(?:what'?s?\s+the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
-                    r"^\s*(?:show\s+me\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
+                    r"^\s*(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|please\s+|hey\s+atlas,?\s+)?(?:play\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
+                    r"^\s*(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|please\s+|hey\s+atlas,?\s+)?(?:what'?s?\s+the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
+                    r"^\s*(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|please\s+|hey\s+atlas,?\s+)?(?:show\s+me\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
                 ],
                 Intent.YOUTUBE_SEARCH,
+                confidence=0.98,
                 tool="youtube_search_latest",
             ),
             KeywordRule(
@@ -819,34 +824,50 @@ class IntentRouter:
                     r"^\s*play\s+(?:their\s+)?latest\s+video\s*[.!?]*$",
                 ],
                 Intent.YOUTUBE_SEARCH,
+                confidence=0.98,
                 tool="youtube_search_latest",
                 data={"contextual": True},
             ),
             KeywordRule(
-                "youtube_hot_mic_yes",
+                "youtube_hot_mic_refine",
                 [
-                    r"^\s*(?:yes|yeah|yep|sure|play\s+it|that\s+one|ok|okay)\s*[.!?]*$",
+                    r"(?i)(?:actually|search\s+for|find|look\s+for).*?(?:from|by)\s+(.+?)\s*[.!?]*$",
                 ],
-                Intent.YOUTUBE_PLAY,
-                tool="youtube_play_pip",
+                Intent.YOUTUBE_SEARCH,
+                confidence=0.98,
+                tool="youtube_search_latest",
+                data={"hot_mic": True},
+            ),
+            KeywordRule(
+                "youtube_hot_mic_refine_simple",
+                [
+                    r"(?i)(?:actually|search\s+for|find|look\s+for)\s+(?:the\s+)?(?:latest\s+)?(?:video\s+)?(?:from|by)?\s*(.+?)\s*[.!?]*$",
+                ],
+                Intent.YOUTUBE_SEARCH,
+                confidence=0.98,
+                tool="youtube_search_latest",
                 data={"hot_mic": True},
             ),
             KeywordRule(
                 "youtube_hot_mic_no",
                 [
-                    r"^\s*(?:no|nah|nope|not\s+this\s+one|don'?t\s+need\s+to\s+play\s+it|skip|cancel)\s*[.!?]*$",
+                    r"(?i)^(?:no|nah|nope|don'?t|skip|cancel)\b.*$",
+                    r"(?i)\b(?:not\s+this\s+one|don'?t\s+need\s+to\s+play\s+it)\b"
                 ],
                 Intent.YOUTUBE_SEARCH,
+                confidence=0.98,
                 tool="youtube_stay_results",
                 data={"hot_mic": True},
             ),
             KeywordRule(
-                "youtube_hot_mic_refine",
+                "youtube_hot_mic_yes",
                 [
-                    r"^\s*no,?\s*(?:actually|wait)\s+.*?(?:search\s+for|find|look\s+for)\s+(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
+                    r"(?i)^(?:yes|yeah|yep|sure|ok|okay)\b.*$",
+                    r"(?i)\b(?:play\s+it|that\s+one)\b"
                 ],
-                Intent.YOUTUBE_SEARCH,
-                tool="youtube_search_latest",
+                Intent.YOUTUBE_PLAY,
+                confidence=0.98,
+                tool="youtube_play_pip",
                 data={"hot_mic": True},
             ),
             KeywordRule(
@@ -1117,7 +1138,7 @@ class IntentRouter:
             ),
         ]
 
-    def classify(self, text):
+    def classify(self, text, hot_mic=False, youtube_active=False):
         text = text.strip()
         if not text:
             return {"intent": Intent.UNKNOWN.value, "confidence": 0.0, "clarification": False}
@@ -1125,7 +1146,13 @@ class IntentRouter:
         best_match = None
         highest_confidence = 0.0
 
-        for rule in self._rules:
+        if hot_mic:
+            hot_mic_rules = {"youtube_hot_mic_yes", "youtube_hot_mic_no", "youtube_hot_mic_refine", "youtube_hot_mic_refine_simple"}
+            rules_to_check = [r for r in self._rules if r.name in hot_mic_rules]
+        else:
+            rules_to_check = self._rules
+
+        for rule in rules_to_check:
             match = rule.match(text)
             if match:
                 if rule.confidence > highest_confidence:
@@ -1182,6 +1209,55 @@ class IntentRouter:
                 title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
                 target_list = best_match_obj.group(2).strip() if best_match_obj.lastindex and len(best_match_obj.groups()) >= 2 and best_match_obj.group(2) else ""
                 data = {"action": "move_task", "title": title, "target_list": target_list}
+            elif best_match.name == "youtube_latest_video":
+                channel = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+                data = {"channel": channel}
+            elif best_match.name in ("youtube_hot_mic_refine", "youtube_hot_mic_refine_simple"):
+                channel = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+                data = {"channel": channel, "hot_mic": True}
+
+            if youtube_active:
+                if best_match.name in ("pause_media", "youtube_pause_playback"):
+                    return {
+                        "intent": Intent.YOUTUBE_PLAY.value,
+                        "tool": "youtube_pause",
+                        "data": {},
+                        "confidence": best_match.confidence,
+                        "clarification": best_match.requires_confirmation,
+                        "matched_rule": best_match.name,
+                        "path": "fast",
+                    }
+                elif best_match.name in ("resume_media", "youtube_resume_playback"):
+                    return {
+                        "intent": Intent.YOUTUBE_PLAY.value,
+                        "tool": "youtube_resume",
+                        "data": {},
+                        "confidence": best_match.confidence,
+                        "clarification": best_match.requires_confirmation,
+                        "matched_rule": best_match.name,
+                        "path": "fast",
+                    }
+                elif best_match.name in ("next_track", "youtube_next_video"):
+                    return {
+                        "intent": Intent.YOUTUBE_PLAY.value,
+                        "tool": "youtube_next",
+                        "data": {},
+                        "confidence": best_match.confidence,
+                        "clarification": best_match.requires_confirmation,
+                        "matched_rule": best_match.name,
+                        "path": "fast",
+                    }
+                elif best_match.name in ("previous_track", "youtube_prev_video"):
+                    return {
+                        "intent": Intent.YOUTUBE_PLAY.value,
+                        "tool": "youtube_prev",
+                        "data": {},
+                        "confidence": best_match.confidence,
+                        "clarification": best_match.requires_confirmation,
+                        "matched_rule": best_match.name,
+                        "path": "fast",
+                    }
+
             result = {
                 "intent": best_match.intent.value,
                 "tool": best_match.tool or best_match.intent.value,
@@ -1193,6 +1269,17 @@ class IntentRouter:
             }
             logger.info(f"Fast route: {best_match.name} -> {best_match.intent.value}, data={data}")
             return result
+
+        if hot_mic:
+            return {
+                "intent": Intent.CLARIFICATION.value,
+                "tool": "youtube_ambiguous",
+                "data": {},
+                "confidence": 1.0,
+                "clarification": True,
+                "matched_rule": "youtube_hot_mic_ambiguous",
+                "path": "fast",
+            }
 
         llm_result = self._classifier.route(text)
         logger.info(

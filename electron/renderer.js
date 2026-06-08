@@ -220,6 +220,12 @@ function renderTask(nextState) {
   }
   setText('task-subtext', subtext);
   updateTaskRing(progress);
+
+  const pipPill = $('pip-pill');
+  if (pipPill) {
+    pipPill.style.display = browser.pip ? '' : 'none';
+    pipPill.classList.toggle('ok', browser.pip);
+  }
 }
 
 function renderGreeting(nextState) {

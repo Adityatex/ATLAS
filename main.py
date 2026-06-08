@@ -126,6 +126,9 @@ class AtlasCore:
         self.browser_hide_timer = None
         self._hot_mic_active = False
         self._hot_mic_timeout = 8.0
+        self._youtube_playing = False
+        self._youtube_starting = False
+        self._youtube_starting_time = 0.0
 
     def start(self):
         logger.info("ATLAS Core starting...")
@@ -137,6 +140,9 @@ class AtlasCore:
         self.desktop.start_background_services()
         self.wake_engine.start()
         logger.info(f"Wake word armed: {self.wake_engine.stats}")
+        
+        # Spawn YouTube playback monitor thread
+        threading.Thread(target=self._youtube_monitor_loop, daemon=True).start()
         if keyboard is not None:
             keyboard.add_hotkey(self.config['system']['hotkey'], self._on_wake_word)
             logger.info(f"Hotkey armed: {self.config['system']['hotkey']}")
@@ -153,6 +159,56 @@ class AtlasCore:
         self.browser_service.stop()
         self.desktop.stop_background_services()
         os._exit(0)
+
+    def start_youtube_playback(self):
+        self._youtube_playing = True
+        self._youtube_starting = True
+        self._youtube_starting_time = time.time()
+        logger.info("YouTube playback state updated to PLAYING (startup active)")
+
+    def stop_youtube_playback(self):
+        self._youtube_playing = False
+        self._youtube_starting = False
+        logger.info("YouTube playback state updated to STOPPED")
+
+    def _youtube_monitor_loop(self):
+        logger.info("Starting background YouTube playback state monitor...")
+        while True:
+            try:
+                if getattr(self, "_youtube_playing", False) and self.browser_service.is_running:
+                    state = self.browser_service.get_youtube_playback_state()
+                    if isinstance(state, dict):
+                        paused = state.get("paused")
+                        ended = state.get("ended")
+                        
+                        if getattr(self, "_youtube_starting", False):
+                            if not paused:
+                                self._youtube_starting = False
+                                logger.info("YouTube playback started playing, monitoring active.")
+                            elif time.time() - getattr(self, "_youtube_starting_time", 0) > 10.0:
+                                self._youtube_starting = False
+                                logger.info("YouTube playback startup timeout, monitoring active.")
+                        else:
+                            if ended or paused:
+                                logger.info(f"YouTube playback state monitor triggered: paused={paused}, ended={ended}")
+                                self._youtube_playing = False
+                                
+                                # Exit PiP robustly
+                                self.browser_service.exit_pip()
+                                
+                                # Restore window via PID-based helper
+                                from core.tools.dispatcher import TaskDispatcher
+                                TaskDispatcher._restore_browseros(self)
+                                
+                                # Update HUD state
+                                if ended:
+                                    self.hud.set_browser(status="idle", target="YouTube", result="Playback ended", pip=False)
+                                    self.speaker.speak("Video playback finished.")
+                                else:
+                                    self.hud.set_browser(status="paused", target="YouTube", result="Paused", pip=False)
+            except Exception as e:
+                logger.debug(f"Error in YouTube monitor loop: {e}")
+            time.sleep(2.0)
 
     def _on_wake_word(self):
         with self._mode_lock:
@@ -247,26 +303,27 @@ class AtlasCore:
         if self.active_context:
             ctx = self.active_context
             self.active_context = None
-            
-            if self._is_rejection(cleaned):
-                self.handle_hud_deny()
-                return
 
-            is_confirmed = self._is_confirmation(cleaned)
             task_type = ctx.get("task")
             orig_text = ctx.get("text")
             orig_data = ctx.get("data")
 
-            if task_type == "youtube":
-                logger.info(f"Routing YouTube follow-up: '{cleaned}'")
-                self._start_task(self._process_youtube_task, cleaned, confirmed=is_confirmed, data_override=orig_data)
-            elif task_type == "youtube_hot_mic":
+            # Hot mic has its own refined routing — handle before generic rejection
+            if task_type == "youtube_hot_mic":
                 logger.info(f"Routing YouTube hot-mic follow-up: '{cleaned}'")
                 self._hot_mic_active = False
-                self.vad.silence_duration = 0.8
-                if re.search(r"(?i)(?:actually|search\s+for|find|look\s+for)", cleaned):
-                    channel_match = re.search(r"(?:from|by)\s+(.+?)\s*[.!]*$", cleaned)
-                    new_channel = channel_match.group(1).strip() if channel_match else ""
+                if hasattr(self, '_saved_vad_params') and self._saved_vad_params:
+                    self.vad.silence_duration = self._saved_vad_params["silence_duration"]
+                    self.vad.pre_speech_timeout = self._saved_vad_params["pre_speech_timeout"]
+                    self.vad.max_record_time = self._saved_vad_params["max_record_time"]
+                    self._saved_vad_params = None
+                
+                classification = self.router.classify(cleaned, hot_mic=True)
+                tool = classification.get("tool")
+                data = classification.get("data") or {}
+                
+                if tool == "youtube_search_latest":
+                    new_channel = data.get("channel")
                     if new_channel:
                         self.active_context = {"task": "youtube_hot_mic", "text": f"Play latest video from {new_channel}", "data": {"channel": new_channel}}
                         self._start_task(self._process_youtube_search_latest, new_channel)
@@ -274,10 +331,10 @@ class AtlasCore:
                         self.speaker.speak("Sorry, which channel would you like to search?")
                         self._start_hot_mic_listening()
                     return
-                if is_confirmed or re.search(r"(?i)(?:yes|yeah|play\s+it|that\s+one|sure|ok|okay)", cleaned):
+                elif tool == "youtube_play_pip":
                     self._start_task(self._process_youtube_play_pip, orig_data.get("url", ""))
                     return
-                if self._is_rejection(cleaned) or re.search(r"(?i)(?:no|nah|don'?t|skip|cancel|not\s+this)", cleaned):
+                elif tool == "youtube_stay_results":
                     self.active_context = None
                     self.pending_input_task = None
                     self.hud.clear_pending_action()
@@ -285,9 +342,20 @@ class AtlasCore:
                     self.hud.set_microphone(active=False, level=12, device=self._microphone_device_name(), hot_mic=False)
                     self.speaker.speak("Alright.")
                     return
-                self.speaker.speak("Sorry, was that yes or no?")
-                self._start_hot_mic_listening()
+                else:
+                    self.speaker.speak("Sorry, was that yes or no?")
+                    self._start_hot_mic_listening()
+                    return
+
+            if self._is_rejection(cleaned):
+                self.handle_hud_deny()
                 return
+
+            is_confirmed = self._is_confirmation(cleaned)
+
+            if task_type == "youtube":
+                logger.info(f"Routing YouTube follow-up: '{cleaned}'")
+                self._start_task(self._process_youtube_task, cleaned, confirmed=is_confirmed, data_override=orig_data)
             elif task_type == "gmail":
                 logger.info(f"Routing Gmail follow-up: '{cleaned}'")
                 self._start_task(self._process_gmail_task, cleaned, confirmed=is_confirmed, data_override=orig_data)
@@ -328,14 +396,25 @@ class AtlasCore:
 
     def _start_hot_mic_listening(self):
         self._hot_mic_active = True
-        self.vad.silence_duration = self._hot_mic_timeout
-        logger.info(f"Hot mic listening started (timeout={self._hot_mic_timeout}s)")
+        self._saved_vad_params = {
+            "silence_duration": self.vad.silence_duration,
+            "pre_speech_timeout": self.vad.pre_speech_timeout,
+            "max_record_time": self.vad.max_record_time,
+        }
+        self.vad.pre_speech_timeout = self._hot_mic_timeout
+        self.vad.silence_duration = 1.5
+        self.vad.max_record_time = 20.0
+        logger.info(f"Hot mic listening started (pre_speech_timeout={self._hot_mic_timeout}s, silence_duration=1.5s)")
         self.hud.set_microphone(active=True, level=85, device="Hot Mic", hot_mic=True)
         threading.Thread(target=self._capture_and_process, daemon=True).start()
 
     def _end_hot_mic(self, default_to_no=True):
         self._hot_mic_active = False
-        self.vad.silence_duration = 0.8
+        if hasattr(self, '_saved_vad_params') and self._saved_vad_params:
+            self.vad.silence_duration = self._saved_vad_params["silence_duration"]
+            self.vad.pre_speech_timeout = self._saved_vad_params["pre_speech_timeout"]
+            self.vad.max_record_time = self._saved_vad_params["max_record_time"]
+            self._saved_vad_params = None
         if default_to_no:
             self.active_context = None
             self.pending_input_task = None
@@ -397,7 +476,7 @@ class AtlasCore:
                     self._play_filler("thought")
                     self._filler_played = True
 
-            classification = self.router.classify(text)
+            classification = self.router.classify(text, youtube_active=getattr(self, "_youtube_playing", False))
             intent = classification["intent"]
             logger.info(f"Gatekeeper route: {intent} (raw={classification})")
             
