@@ -495,15 +495,20 @@ class TaskDispatcher:
 
     @staticmethod
     def _restore_browseros(core):
-        if core.browser_service.restore_browser_os():
+        if hasattr(core.browser_service, "restore_browser_os") and core.browser_service.restore_browser_os():
             return True
         import ctypes
         try:
             hwnds = TaskDispatcher._find_browseros_windows(core)
             if hwnds:
+                user32 = ctypes.windll.user32
                 for hwnd in hwnds:
-                    ctypes.windll.user32.ShowWindow(hwnd, 9)
-                    ctypes.windll.user32.SetForegroundWindow(hwnd)
+                    # ALT key hack to bypass Windows foreground lock and prevent taskbar flashing
+                    user32.keybd_event(0x12, 0, 0, 0) # ALT down
+                    user32.keybd_event(0x12, 0, 2, 0) # ALT up
+                    
+                    user32.ShowWindow(hwnd, 9)
+                    user32.SetForegroundWindow(hwnd)
                 return True
         except Exception as e:
             from core.logger import logger
@@ -528,17 +533,24 @@ class TaskDispatcher:
             if not core.browser_service.is_running:
                 core.browser_service.start()
 
+            # Focus window instantly so the user can visibly see YouTube loading
+            TaskDispatcher._restore_browseros(core)
+            time.sleep(0.6)
+
             play_url = TaskDispatcher._build_playback_url(video_url)
             core.browser_service.navigate(play_url)
+            
+            # Give YouTube a moment to clear the old DOM and load the new page
             time.sleep(2.0)
-            core.browser_service.play_youtube_video()
-            time.sleep(0.2)
             
-            # Focus window to ensure the CDP click registers for PiP transient activation
-            TaskDispatcher._restore_browseros(core)
-            time.sleep(0.2)
-            
+            # enter_pip will internally wait for the <video> element to appear
             core.browser_service.enter_pip()
+            
+            # Ensure the video starts playing now that the element definitely exists
+            core.browser_service.play_youtube_video()
+            
+            # Allow the audio buffer and AV sync to fully stabilize before we minimize the window and trigger Chromium background throttling
+            time.sleep(1.5)
 
             TaskDispatcher._minimize_browseros(core)
 
@@ -586,13 +598,16 @@ class TaskDispatcher:
         try:
             logger.info("YouTube resume started")
             core.start_youtube_playback()
-            core.browser_service.play_youtube_video()
-            time.sleep(0.3)
             
             TaskDispatcher._restore_browseros(core)
-            time.sleep(0.2)
+            time.sleep(0.6)
             
             core.browser_service.enter_pip()
+            
+            core.browser_service.play_youtube_video()
+            
+            # Allow the audio buffer and AV sync to fully stabilize before we minimize the window and trigger Chromium background throttling
+            time.sleep(1.5)
 
             TaskDispatcher._minimize_browseros(core)
 

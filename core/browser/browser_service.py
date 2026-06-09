@@ -468,9 +468,14 @@ class BrowserService:
                 time.sleep(0.5)
                 continue
                 
-            # Dispatch absolute screen click to hit the center of the viewport (which hits our invisible div)
-            time.sleep(0.1)
-            self._mcp.click_at(cx, cy)
+            # Dispatch absolute OS-level hardware click to hit the center of the viewport (which hits our invisible div)
+            time.sleep(0.3)
+            logger.info("Attempting OS-level click to trigger PiP.")
+            import ctypes
+            ctypes.windll.user32.SetCursorPos(int(cx), int(cy))
+            ctypes.windll.user32.mouse_event(0x0002, 0, 0, 0, 0) # Left down
+            time.sleep(0.05)
+            ctypes.windll.user32.mouse_event(0x0004, 0, 0, 0, 0) # Left up
 
             # Poll briefly for success
             t0 = time.time()
@@ -486,6 +491,7 @@ class BrowserService:
                     break
                     
             if self.is_in_pip():
+                logger.info("PiP activated successfully on fallback check")
                 return True
                 
             time.sleep(0.5)
