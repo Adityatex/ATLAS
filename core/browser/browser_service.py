@@ -225,7 +225,7 @@ class BrowserService:
         time.sleep(2.5)
 
         # Extract first channel handle containing /@
-        js = """
+        js = r"""
         (() => {
             const links = document.querySelectorAll('a[href*="/@"]');
             for (const link of links) {
@@ -418,80 +418,77 @@ class BrowserService:
 
     def enter_pip(self, timeout=8.0):
         start_time = time.time()
+        
         while time.time() - start_time < timeout:
             if self.is_in_pip():
                 logger.info("Already in Picture-in-Picture mode.")
                 return True
-
-            # Try direct PiP call first (sometimes works if page has residual activation)
-            js_direct = """
-            (() => {
-                const v = document.querySelector('video');
-                if (!v) return 'no_video';
-                window.__pip_ready = false;
-                window.__pip_err = null;
-                v.requestPictureInPicture()
-                    .then(() => { window.__pip_ready = true; })
-                    .catch(e => { window.__pip_err = e.toString(); });
-                return 'ok';
-            })()
-            """
-            status = self._mcp.evaluate(js_direct)
-            if status == 'no_video':
-                time.sleep(0.5)
-                continue
-
-            # Poll briefly for direct PiP success
-            t0 = time.time()
-            while time.time() - t0 < 1.0:
-                time.sleep(0.15)
-                if self.is_in_pip():
-                    logger.info("PiP activated via direct call")
-                    return True
-
-            # Direct call failed; set up click handler and click at viewport center
-            err = self._mcp.evaluate("window.__pip_err")
-            logger.info(f"Direct PiP failed ({err}), trying click-triggered PiP")
 
             import json
             pos_raw = self._mcp.evaluate("JSON.stringify({l: window.screenLeft || window.screenX || 0, t: window.screenTop || window.screenY || 0, w: window.innerWidth, h: window.innerHeight})")
             pos = json.loads(pos_raw) if pos_raw and pos_raw != 'null' else {'l': 0, 't': 0, 'w': 800, 'h': 600}
             cx, cy = pos['l'] + pos['w'] // 2, pos['t'] + pos['h'] // 2
 
+            # Inject a transparent overlay and bind the PiP request directly to its click event.
+            # This cleanly satisfies Chrome's "transient user activation" requirement while preventing
+            # the click from interacting with the underlying YouTube player.
             js_click = """
             (() => {
                 const v = document.querySelector('video');
                 if (!v) return 'no_video';
                 window.__pip_ready = false;
                 window.__pip_err = null;
-                document.addEventListener('click', () => {
-                    const v2 = document.querySelector('video');
-                    if (v2) {
-                        v2.requestPictureInPicture()
-                            .then(() => { window.__pip_ready = true; })
-                            .catch(e => { window.__pip_err = e.toString(); });
-                    }
+                
+                let div = document.getElementById('__activation_overlay');
+                if (!div) {
+                    div = document.createElement('div');
+                    div.id = '__activation_overlay';
+                    div.style.position = 'fixed';
+                    div.style.top = '0';
+                    div.style.left = '0';
+                    div.style.width = '100vw';
+                    div.style.height = '100vh';
+                    div.style.zIndex = '2147483647';
+                    div.style.background = 'transparent';
+                    document.body.appendChild(div);
+                }
+                
+                div.addEventListener('click', () => { 
+                    div.remove(); 
+                    v.requestPictureInPicture()
+                        .then(() => { window.__pip_ready = true; })
+                        .catch(e => { window.__pip_err = e.toString(); });
                 }, { once: true });
+                
                 return 'ready';
             })()
             """
-            self._mcp.evaluate(js_click)
-            time.sleep(0.15)
+            status = self._mcp.evaluate(js_click)
+            if status == 'no_video':
+                time.sleep(0.5)
+                continue
+                
+            # Dispatch absolute screen click to hit the center of the viewport (which hits our invisible div)
+            time.sleep(0.1)
             self._mcp.click_at(cx, cy)
 
-            t1 = time.time()
-            while time.time() - t1 < 2.5:
-                time.sleep(0.15)
+            # Poll briefly for success
+            t0 = time.time()
+            while time.time() - t0 < 1.0:
+                time.sleep(0.1)
                 if self.is_in_pip():
-                    logger.info(f"PiP activated via click at ({cx},{cy})")
+                    logger.info("PiP activated successfully via primary method")
                     return True
-
-            click_err = self._mcp.evaluate("window.__pip_err")
-            if click_err:
-                logger.info(f"Click-triggered PiP failed ({click_err}), retrying...")
-                time.sleep(0.3)
-            else:
-                time.sleep(0.5)
+                err = self._mcp.evaluate("window.__pip_err")
+                if err:
+                    logger.error(f"PiP failed: {err}")
+                    self._mcp.evaluate("window.__pip_err = null; const d = document.getElementById('__activation_overlay'); if(d) d.remove();")
+                    break
+                    
+            if self.is_in_pip():
+                return True
+                
+            time.sleep(0.5)
 
         logger.warning("Failed to enter Picture-in-Picture mode within timeout.")
         return self.is_in_pip()

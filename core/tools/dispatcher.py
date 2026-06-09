@@ -135,6 +135,8 @@ class TaskDispatcher:
                 # Step 1: Just show search results while asking
                 if result.action == "search_result":
                     if not core.browser_service.is_running: core.browser_service.start()
+                    TaskDispatcher._restore_browseros(core)
+                    
                     if result.data.get("query"):
                         core.browser_service.open_youtube(result.data.get("query"))
                     elif result.data.get("url"):
@@ -143,6 +145,7 @@ class TaskDispatcher:
                 # Step 2: User chose Summary - Check current page first, then navigate if needed
                 elif result.action == "provide_summary":
                     if not core.browser_service.is_running: core.browser_service.start()
+                    TaskDispatcher._restore_browseros(core)
                     
                     # 1. Check current page (Search Results) - Wait up to 5 seconds for it to appear
                     native_summary = None
@@ -318,6 +321,8 @@ class TaskDispatcher:
             if not core.browser_service.is_running:
                 core.browser_service.start()
 
+            TaskDispatcher._restore_browseros(core)
+
             channel_clean = channel.strip()
             core.browser_service.navigate_to_channel_videos(channel_clean)
             time.sleep(1.0)
@@ -388,82 +393,103 @@ class TaskDispatcher:
     def _find_browseros_windows(core):
         import ctypes
         from ctypes import wintypes
+        from pathlib import Path
         user32 = ctypes.windll.user32
 
         chrome_pids = set()
 
-        # Strategy 1: get PID from the tracked BrowserOS process
-        if core.browseros_mcp._proc and core.browseros_mcp._proc.pid:
-            chrome_pids.add(core.browseros_mcp._proc.pid)
+        try:
+            if core.browseros_mcp._proc and core.browseros_mcp._proc.pid:
+                chrome_pids.add(core.browseros_mcp._proc.pid)
+        except Exception:
+            pass
 
-        # Strategy 2: find all chrome/chromium process PIDs
-        import psutil
-        browseros_exe = core.config.get("browseros", {}).get("executable_path", "")
-        exe_names = set()
-        if browseros_exe:
-            exe_names.add(Path(browseros_exe).name.lower())
-        exe_names.update(["chrome.exe", "chromium.exe", "msedge.exe"])
-        for proc in psutil.process_iter(["pid", "name"]):
-            pname = (proc.info["name"] or "").lower()
-            for en in exe_names:
-                if pname == en or pname.replace(".exe", "") == en.replace(".exe", ""):
-                    chrome_pids.add(proc.info["pid"])
-                    break
+        try:
+            import psutil
+            browseros_exe = ""
+            try:
+                browseros_exe = core.config.get("browseros", {}).get("executable_path", "")
+            except Exception:
+                pass
+            exe_names = set()
+            if browseros_exe:
+                exe_names.add(Path(browseros_exe).name.lower())
+            exe_names.update(["chrome.exe", "chromium.exe", "msedge.exe", "browseros.exe", "electron.exe"])
+            for proc in psutil.process_iter(["pid", "name"]):
+                pname = (proc.info["name"] or "").lower()
+                for en in exe_names:
+                    if pname == en or pname.replace(".exe", "") == en.replace(".exe", ""):
+                        chrome_pids.add(proc.info["pid"])
+                        break
+        except Exception:
+            pass
 
-        # Strategy 3: Win32 EnumWindows to find any top-level window owned by a chrome PID
         matches = []
         EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
         def enum_callback(hwnd, lParam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+                
+            length = user32.GetWindowTextLengthW(hwnd) + 1
+            if length <= 1:
+                return True
+                
+            buf = ctypes.create_unicode_buffer(length)
+            user32.GetWindowTextW(hwnd, buf, length)
+            wt = buf.value.lower()
+            
+            if not wt:
+                return True
+                
             w_pid = wintypes.DWORD()
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(w_pid))
-            if w_pid.value in chrome_pids:
-                length = user32.GetWindowTextLengthW(hwnd) + 1
-                buf = ctypes.create_unicode_buffer(length)
-                user32.GetWindowTextW(hwnd, buf, length)
-                if buf.value or not matches:
-                    matches.append(hwnd)
+            
+            title_keywords = ["browseros", "browser os"]
+            is_browseros_title = any(kw in wt for kw in title_keywords)
+            is_youtube = "youtube" in wt
+            
+            if is_browseros_title or (is_youtube and w_pid.value in chrome_pids):
+                matches.append(hwnd)
+                
             return True
 
         callback = EnumWindowsProc(enum_callback)
         user32.EnumWindows(callback, 0)
+        
+        if not matches:
+            def enum_fallback(hwnd, lParam):
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                length = user32.GetWindowTextLengthW(hwnd) + 1
+                if length > 1:
+                    buf = ctypes.create_unicode_buffer(length)
+                    user32.GetWindowTextW(hwnd, buf, length)
+                    wt2 = buf.value.lower()
+                    if "youtube" in wt2 or "browseros" in wt2:
+                        matches.append(hwnd)
+                return True
+            callback2 = EnumWindowsProc(enum_fallback)
+            user32.EnumWindows(callback2, 0)
 
-        if matches:
-            import pygetwindow as gw
-            wins = []
-            for hwnd in matches:
-                try:
-                    wins.append(gw.Window(hwnd))
-                except Exception:
-                    pass
-            if wins:
-                return wins
-
-        # Strategy 4: title-based — any visible window whose title suggests BrowserOS
-        import pygetwindow as gw
-        all_wins = gw.getWindowsWithTitle("")
-        title_keywords = ["youtube", "browseros", "browser os", "chromium", "google chrome"]
-        title_matches = []
-        for w in all_wins:
-            if not hasattr(w, '_hWnd'):
-                continue
-            wt = (w.title or "").lower()
-            if any(kw in wt for kw in title_keywords):
-                title_matches.append(w)
-
-        return title_matches
+        return list(set(matches))
 
     @staticmethod
     def _minimize_browseros(core):
         if core.browser_service.minimize_browser_os():
             return True
+        import ctypes
         try:
-            wins = TaskDispatcher._find_browseros_windows(core)
-            if wins:
-                wins[0].minimize()
+            hwnds = TaskDispatcher._find_browseros_windows(core)
+            if hwnds:
+                for hwnd in hwnds:
+                    ctypes.windll.user32.ShowWindow(hwnd, 6)
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            from core.logger import logger
+            logger.error(f"Minimize exception: {e}")
+            
+        from core.logger import logger
         logger.warning("Could not minimize BrowserOS window")
         return False
 
@@ -471,16 +497,19 @@ class TaskDispatcher:
     def _restore_browseros(core):
         if core.browser_service.restore_browser_os():
             return True
+        import ctypes
         try:
-            wins = TaskDispatcher._find_browseros_windows(core)
-            if wins:
-                win = wins[0]
-                if win.isMinimized:
-                    win.restore()
-                win.activate()
+            hwnds = TaskDispatcher._find_browseros_windows(core)
+            if hwnds:
+                for hwnd in hwnds:
+                    ctypes.windll.user32.ShowWindow(hwnd, 9)
+                    ctypes.windll.user32.SetForegroundWindow(hwnd)
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            from core.logger import logger
+            logger.error(f"Restore exception: {e}")
+            
+        from core.logger import logger
         logger.warning("Could not restore BrowserOS window")
         return False
 
@@ -504,6 +533,11 @@ class TaskDispatcher:
             time.sleep(2.0)
             core.browser_service.play_youtube_video()
             time.sleep(0.2)
+            
+            # Focus window to ensure the CDP click registers for PiP transient activation
+            TaskDispatcher._restore_browseros(core)
+            time.sleep(0.2)
+            
             core.browser_service.enter_pip()
 
             TaskDispatcher._minimize_browseros(core)
@@ -554,6 +588,10 @@ class TaskDispatcher:
             core.start_youtube_playback()
             core.browser_service.play_youtube_video()
             time.sleep(0.3)
+            
+            TaskDispatcher._restore_browseros(core)
+            time.sleep(0.2)
+            
             core.browser_service.enter_pip()
 
             TaskDispatcher._minimize_browseros(core)
