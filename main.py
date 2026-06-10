@@ -342,9 +342,46 @@ class AtlasCore:
                     self.hud.set_microphone(active=False, level=12, device=self._microphone_device_name(), hot_mic=False)
                     self.speaker.speak("Alright.")
                     return
+                elif tool == "youtube_search_select":
+                    # Pass through to youtube_search_hot_mic handler
+                    self.active_context = ctx
+                    # Route to selection dispatcher
+                    self._start_task(TaskDispatcher.process_youtube_search_select, self, cleaned)
+                    return
                 else:
                     self.speaker.speak("Sorry, was that yes or no?")
                     self._start_hot_mic_listening()
+                    return
+
+            if task_type == "youtube_search_hot_mic":
+                logger.info(f"Routing YouTube search hot-mic follow-up: '{cleaned}'")
+                self._hot_mic_active = False
+                if hasattr(self, '_saved_vad_params') and self._saved_vad_params:
+                    self.vad.silence_duration = self._saved_vad_params["silence_duration"]
+                    self.vad.pre_speech_timeout = self._saved_vad_params["pre_speech_timeout"]
+                    self.vad.max_record_time = self._saved_vad_params["max_record_time"]
+                    self._saved_vad_params = None
+
+                classification = self.router.classify(cleaned, hot_mic=True)
+                tool = classification.get("tool")
+                data = classification.get("data") or {}
+
+                if tool == "youtube_search_select":
+                    self.active_context = ctx
+                    self._start_task(TaskDispatcher.process_youtube_search_select, self, cleaned)
+                    return
+                elif tool == "youtube_stay_results":
+                    self.active_context = None
+                    self.pending_input_task = None
+                    self.hud.clear_pending_action()
+                    self.wake_engine.resume()
+                    self.hud.set_microphone(active=False, level=12, device=self._microphone_device_name(), hot_mic=False)
+                    self.speaker.speak("Alright.")
+                    return
+                else:
+                    # Try treating as a title-based selection directly
+                    self.active_context = ctx
+                    self._start_task(TaskDispatcher.process_youtube_search_select, self, cleaned)
                     return
 
             if self._is_rejection(cleaned):
@@ -654,6 +691,16 @@ class AtlasCore:
                         channel = self.active_context["data"]["channel"]
                 TaskDispatcher.process_youtube_search_latest(self, channel, stop_event=stop_event)
                 return True
+            if tool == "youtube_search":
+                query = data.get("query", "")
+                if not query:
+                    query_match = re.search(r"(?:search|find)\s+(?:on\s+|in\s+)?youtube\s+(?:for\s+)?(.+?)\s*[.!?]*$", text, re.IGNORECASE)
+                    query = query_match.group(1).strip() if query_match else ""
+                TaskDispatcher.process_youtube_search(self, query, stop_event=stop_event)
+                return True
+            if tool == "youtube_search_select":
+                TaskDispatcher.process_youtube_search_select(self, text, stop_event=stop_event)
+                return True
             if tool == "youtube_play_pip":
                 video_url = data.get("url", "")
                 if not video_url and self.active_context and self.active_context.get("data", {}).get("url"):
@@ -841,6 +888,9 @@ class AtlasCore:
 
     def _process_youtube_search_latest(self, channel, stop_event=None):
         TaskDispatcher.process_youtube_search_latest(self, channel, stop_event)
+
+    def _process_youtube_search(self, query, stop_event=None):
+        TaskDispatcher.process_youtube_search(self, query, stop_event)
 
     def _process_youtube_play_pip(self, video_url, stop_event=None):
         TaskDispatcher.process_youtube_play_pip(self, video_url, stop_event)

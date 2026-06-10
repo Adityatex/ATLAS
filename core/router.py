@@ -175,16 +175,34 @@ class OllamaToolRouter:
         is_question = re.search(r'\b(suggest|recommend|what|how|who|chat|tell me|who are you|about yourself)\b', text_lower)
         is_explicit_command = re.search(r'\b(play|put on|open|launch|messages?|emails?|search|browser)\b', text_lower)
         
+        # Strong domain signals — check these before deferring to LLM
+        has_comm_action = re.search(r'\b(whatsapp|gmail|inbox|calendar|schedule|meeting|appointment|task|email|messages?)\b', text_lower)
+        has_system_action = re.search(r'\b(open|launch|close|kill|folder|file|system)\b', text_lower)
+        has_web_action = re.search(r'\b(search|browser|url|website|google|look\s+up)\b', text_lower)
+
+        if has_comm_action:
+            return "communication"
+        if has_web_action and not is_question:
+            return "web"
+        if has_system_action:
+            return "system"
+
+        # Strong media signals — check before deferring to LLM for questions
+        if re.search(r'\b(video|channel|upload)\b', text_lower) or \
+           re.search(r'\blatest\s+(?:from|by|upload|video)\b', text_lower):
+            return "media"
+
         if is_question and not is_explicit_command:
             pass # Let the LLM handle ambiguous conversational questions
         else:
-            if re.search(r'\b(play|put on|spotify|youtube|songs?|music|playlists?|albums?)\b', text_lower):
+            media_keywords = r'\b(play|put on|spotify|songs?|music|playlists?|albums?)\b'
+            if re.search(media_keywords, text_lower):
                 return "media"
-            if re.search(r'\b(whatsapp|messages?|emails?|gmail|calendar|schedule|meeting|reminder|tasks?|reschedule|appointment|session)\b', text_lower):
-                return "communication"
-            if re.search(r'\b(open|launch|close|folder|file|system)\b', text_lower):
-                return "system"
-            if re.search(r'\b(search|browser|url|website|google)\b', text_lower):
+            # Only use "youtube" keyword to trigger media if no other domain signals present
+            if re.search(r'\byoutube\b', text_lower) and \
+               not has_comm_action and not has_system_action and not has_web_action:
+                return "media"
+            if has_web_action:
                 return "web"
 
         prompt = (
@@ -236,7 +254,8 @@ class OllamaToolRouter:
 
         # Stage 2: Tool Routing within the domain
         text_lower = text.lower()
-        include_youtube = "youtube" in text_lower or "video" in text_lower
+        include_youtube = any(kw in text_lower for kw in ["youtube", "video", "channel", "upload"]) or \
+                          bool(re.search(r'\blatest\s+(?:from|by)\b', text_lower))
 
         tools = []
         rules = []
@@ -308,12 +327,9 @@ class OllamaToolRouter:
                 "- spotify_control: playback control. data={\"action\":\"pause|resume|next|previous|shuffle_on|shuffle_off\"}\n",
                 "- spotify_like: like or save a song/album, or unlike/remove a song/album. data={\"action\":\"like|unlike|save_album|remove_album\", \"query\": \"optional specific song/album name\"}\n"
             ]
-            if include_youtube:
-                tools.append("- youtube_play: play YouTube videos. data={\"action\":\"play\",\"query\": string}\n")
-                tools.append("- youtube_search_latest: search for and play the latest video/upload from a channel. data={\"channel\": string}\n")
             rules = [
                 "- Any request starting with \"play\", \"put on\", or asking for music MUST route to spotify_play, UNLESS it refers to a video, channel, upload, or youtube.\n",
-                "- If the request explicitly mentions 'video', 'latest video', 'newest video', 'upload', 'channel', or 'youtube', or references a YouTube channel (e.g. Donut, BigTime, Linus Tech Tips), you MUST NOT route to spotify_play. Instead, route to youtube_search_latest (for latest/newest/recent uploads) or youtube_play (for general video search/play).\n",
+                "- If the request explicitly mentions 'video', 'latest video', 'newest video', 'upload', 'channel', or 'youtube', or references a YouTube channel (e.g. Donut, BigTime, Linus Tech Tips), you MUST NOT route to spotify_play. Instead, route to youtube_search_latest (for latest/newest/recent uploads), youtube_play (for general video search/play), or youtube_search (for explicit search requests like 'search youtube for X').\n",
                 "- Understand casual phrasing. Example: \"It's been a long day, put on some Childish Gambino\" => spotify_play with query \"Childish Gambino\", type \"artist\".\n",
                 "- For mood/genre/vibe requests (chill, study, workout, focus, sleep, relax, sad, happy, lazy, lo-fi, etc.), use type=\"playlist\".\n",
                 "- For album requests, use type=\"album\". Example: \"Play Hurry Up Tomorrow by The Weeknd\" => query=\"Hurry Up Tomorrow\", type=\"album\", artist=\"The Weeknd\".\n",
@@ -327,6 +343,9 @@ class OllamaToolRouter:
                 "- browser_search: web search/factual lookup. data={\"query\": string}\n",
                 "- browser_open_url: open a URL. data={\"url\": string}\n"
             ]
+            rules = [
+                "- For queries mentioning YouTube, video, channel, or upload, prefer youtube_search / youtube_search_latest / youtube_play over browser_search.\n",
+            ]
         else: # chat
             tools = [
                 "- general_chat: conversational requests or personal questions. data={}\n",
@@ -336,6 +355,12 @@ class OllamaToolRouter:
                 "- vision_screen: analyze screen. data={\"question\": original request}\n",
                 "- vision_camera: use camera. data={\"question\": original request}\n"
             ]
+
+        # Always include YouTube tools if the text mentions youtube or video keywords
+        if include_youtube:
+            tools.append("- youtube_play: play YouTube videos. data={\"action\":\"play\",\"query\": string}\n")
+            tools.append("- youtube_search_latest: search for and play the latest video/upload from a channel. data={\"channel\": string}\n")
+            tools.append("- youtube_search: search YouTube for videos about a topic and display results. data={\"query\": string}\n")
 
         tools_str = "".join(tools)
         rules_str = "".join(rules)
@@ -511,12 +536,9 @@ class GroqToolRouter(OllamaToolRouter):
                 "- spotify_control: playback control. data={\"action\":\"pause|resume|next|previous|shuffle_on|shuffle_off\"}\n",
                 "- spotify_like: like or save a song/album, or unlike/remove a song/album. data={\"action\":\"like|unlike|save_album|remove_album\", \"query\": \"optional specific song/album name\"}\n"
             ]
-            if include_youtube:
-                tools.append("- youtube_play: play YouTube videos. data={\"action\":\"play\",\"query\": string}\n")
-                tools.append("- youtube_search_latest: search for and play the latest video/upload from a channel. data={\"channel\": string}\n")
             rules = [
                 "- Any request starting with \"play\", \"put on\", or asking for music MUST route to spotify_play, UNLESS it refers to a video, channel, upload, or youtube.\n",
-                "- If the request explicitly mentions 'video', 'latest video', 'newest video', 'upload', 'channel', or 'youtube', or references a YouTube channel (e.g. Donut, BigTime, Linus Tech Tips), you MUST NOT route to spotify_play. Instead, route to youtube_search_latest (for latest/newest/recent uploads) or youtube_play (for general video search/play).\n",
+                "- If the request explicitly mentions 'video', 'latest video', 'newest video', 'upload', 'channel', or 'youtube', or references a YouTube channel (e.g. Donut, BigTime, Linus Tech Tips), you MUST NOT route to spotify_play. Instead, route to youtube_search_latest (for latest/newest/recent uploads), youtube_play (for general video search/play), or youtube_search (for explicit search requests like 'search youtube for X').\n",
                 "- Understand casual phrasing. Example: \"It's been a long day, put on some Childish Gambino\" => spotify_play with query \"Childish Gambino\", type \"artist\".\n",
                 "- For mood/genre/vibe requests (chill, study, workout, focus, sleep, relax, sad, happy, lazy, lo-fi, etc.), use type=\"playlist\".\n",
                 "- For album requests, use type=\"album\". Example: \"Play Hurry Up Tomorrow by The Weeknd\" => query=\"Hurry Up Tomorrow\", type=\"album\", artist=\"The Weeknd\".\n",
@@ -530,6 +552,9 @@ class GroqToolRouter(OllamaToolRouter):
                 "- browser_search: web search/factual lookup. data={\"query\": string}\n",
                 "- browser_open_url: open a URL. data={\"url\": string}\n"
             ]
+            rules = [
+                "- For queries mentioning YouTube, video, channel, or upload, prefer youtube_search / youtube_search_latest / youtube_play over browser_search.\n",
+            ]
         else: # chat
             tools = [
                 "- general_chat: conversational requests or personal questions. data={}\n",
@@ -539,6 +564,12 @@ class GroqToolRouter(OllamaToolRouter):
                 "- vision_screen: analyze screen. data={\"question\": original request}\n",
                 "- vision_camera: use camera. data={\"question\": original request}\n"
             ]
+
+        # Always include YouTube tools if the text mentions youtube or video keywords
+        if include_youtube:
+            tools.append("- youtube_play: play YouTube videos. data={\"action\":\"play\",\"query\": string}\n")
+            tools.append("- youtube_search_latest: search for and play the latest video/upload from a channel. data={\"channel\": string}\n")
+            tools.append("- youtube_search: search YouTube for videos about a topic and display results. data={\"query\": string}\n")
 
         tools_str = "".join(tools)
         rules_str = "".join(rules)
@@ -810,9 +841,9 @@ class IntentRouter:
             KeywordRule(
                 "youtube_latest_video",
                 [
-                    r"^\s*(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|please\s+|hey\s+atlas,?\s+)?(?:play\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
-                    r"^\s*(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|please\s+|hey\s+atlas,?\s+)?(?:what'?s?\s+the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
-                    r"^\s*(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|please\s+|hey\s+atlas,?\s+)?(?:show\s+me\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
+                    r"^\s*(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|please\s+|hey\s+atlas,?\s+)?(?:search\s+for\s+)?(?:play\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
+                    r"^\s*(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|please\s+|hey\s+atlas,?\s+)?(?:search\s+for\s+)?(?:what'?s?\s+the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
+                    r"^\s*(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|please\s+|hey\s+atlas,?\s+)?(?:search\s+for\s+)?(?:show\s+me\s+)?(?:the\s+)?(?:latest|newest|most\s+recent)\s+(?:video|upload)\s+(?:from|by)\s+(.+?)\s*[.!?]*$",
                 ],
                 Intent.YOUTUBE_SEARCH,
                 confidence=0.98,
@@ -829,6 +860,16 @@ class IntentRouter:
                 data={"contextual": True},
             ),
             KeywordRule(
+                "youtube_search_general",
+                [
+                    r"^\s*(?:search|find)\s+(?:on\s+|in\s+)?youtube\s+(?:for\s+)?(.+?)\s*[.!?]*$",
+                    r"^\s*look\s+up\s+(.+?)\s+on\s+youtube\s*[.!?]*$",
+                ],
+                Intent.YOUTUBE_SEARCH,
+                confidence=0.98,
+                tool="youtube_search",
+            ),
+            KeywordRule(
                 "youtube_hot_mic_refine",
                 [
                     r"(?i)(?:actually|search\s+for|find|look\s+for).*?(?:from|by)\s+(.+?)\s*[.!?]*$",
@@ -841,7 +882,7 @@ class IntentRouter:
             KeywordRule(
                 "youtube_hot_mic_refine_simple",
                 [
-                    r"(?i)(?:actually|search\s+for|find|look\s+for)\s+(?:the\s+)?(?:latest\s+)?(?:video\s+)?(?:from|by)?\s*(.+?)\s*[.!?]*$",
+                    r"(?i)(?:actually|search\s+for|(?:find(?!\s+out\b))|look\s+for)\s+(?:the\s+)?(?:latest\s+)?(?:video\s+)?(?:from|by)?\s*(.+?)\s*[.!?]*$",
                 ],
                 Intent.YOUTUBE_SEARCH,
                 confidence=0.98,
@@ -868,6 +909,20 @@ class IntentRouter:
                 Intent.YOUTUBE_PLAY,
                 confidence=0.98,
                 tool="youtube_play_pip",
+                data={"hot_mic": True},
+            ),
+            KeywordRule(
+                "youtube_search_select_number",
+                [
+                    r"(?i)(?:play|open|the|pick|select|show|get)\s*(?:number\s*)?(\d+)(?:st|nd|rd|th)?\s*(?:one|result|video|option)?\s*$",
+                    r"(?i)^(?:show\s+me\s+)?(?:the\s+)?(\d+)(?:st|nd|rd|th)?\s+(?:one|result|video|option)\s*$",
+                    r"(?i)^(?:play\s+|open\s+|show\s+|pick\s+|select\s+)?(?:the\s+)?(?:number\s+)?(\d+)\s*$",
+                    r"(?i)^(?:play\s+|open\s+|show\s+|pick\s+|select\s+)?(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+(?:one|result|video|option)?\s*$",
+                    r"(?i)^(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+(?:one|result|video|option)?\s*$",
+                ],
+                Intent.YOUTUBE_SEARCH,
+                confidence=0.95,
+                tool="youtube_search_select",
                 data={"hot_mic": True},
             ),
             KeywordRule(
@@ -993,7 +1048,8 @@ class IntentRouter:
             # === Gmail Fast Rules ===
             KeywordRule(
                 "gmail_check_inbox",
-                [r"^\s*(?:do\s+i\s+have\s+any\s+(?:new\s+)?(?:emails?|mail)|(?:any|new)\s+(?:emails?|mail)|check\s+(?:my\s+)?(?:inbox|emails?|mail)|(?:read|show)\s+(?:my\s+)?(?:inbox|emails?)|what'?s?\s+(?:in\s+)?(?:my\s+)?inbox)\s*[.!?]*$"],
+                [                r"^\s*(?:do\s+i\s+have\s+any\s+(?:new\s+)?(?:emails?|mail)|(?:any|new)\s+(?:emails?|mail)|check\s+(?:my\s+)?(?:inbox|emails?|mail)|(?:read|show)\s+(?:my\s+)?(?:inbox|emails?)|what'?s?\s+(?:in\s+)?(?:my\s+)?inbox)\s*[.!?]*$",
+                r"^\s*check\s+(?:my\s+)?(?:inbox|emails?|mail)\b"],
                 Intent.GMAIL_CHECK,
                 tool="gmail_check",
             ),
@@ -1138,139 +1194,171 @@ class IntentRouter:
             ),
         ]
 
-    def classify(self, text, hot_mic=False, youtube_active=False):
-        text = text.strip()
-        if not text:
-            return {"intent": Intent.UNKNOWN.value, "confidence": 0.0, "clarification": False}
+    URGENT_RULES = {
+        "stop",
+        "pause_media", "resume_media", "next_track", "previous_track",
+        "volume_up", "volume_down", "mute", "unmute",
+        "youtube_pause_playback", "youtube_resume_playback",
+        "youtube_next_video", "youtube_prev_video",
+        "basic_chat",
+        "persona_butler", "persona_friend",
+    }
 
+    def _match_rules(self, text, rule_names=None):
         best_match = None
         highest_confidence = 0.0
+        best_match_obj = None
 
-        if hot_mic:
-            hot_mic_rules = {"youtube_hot_mic_yes", "youtube_hot_mic_no", "youtube_hot_mic_refine", "youtube_hot_mic_refine_simple"}
-            rules_to_check = [r for r in self._rules if r.name in hot_mic_rules]
-        else:
-            rules_to_check = self._rules
+        rules_to_check = (
+            [r for r in self._rules if r.name in rule_names]
+            if rule_names
+            else self._rules
+        )
 
         for rule in rules_to_check:
             match = rule.match(text)
-            if match:
-                if rule.confidence > highest_confidence:
-                    highest_confidence = rule.confidence
-                    best_match = rule
-                    best_match_obj = match
+            if match and rule.confidence > highest_confidence:
+                highest_confidence = rule.confidence
+                best_match = rule
+                best_match_obj = match
 
-        if best_match:
-            data = dict(best_match.data)
-            if best_match.name == "set_volume":
-                level = max(0, min(100, int(best_match_obj.group("level"))))
-                data = {"app": "system", "action": "volume_set", "level": level}
-            elif best_match.name in ("focus_window", "minimize_window", "maximize_window", "restore_window", "close_window"):
-                target = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
-                data = {"action": data.get("action"), "target": target}
-            elif best_match.name == "tile_windows":
-                apps = [a.strip() for a in best_match_obj.group(1).split(" and ")]
-                data = {"action": "tile", "targets": apps}
-            elif best_match.name == "app_running":
-                target = best_match_obj.group(1).strip()
-                data = {"action": "running", "target": target}
-            elif best_match.name == "gmail_read_email":
-                from_addr = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
-                data = {"action": "get_message", "from": from_addr}
-            elif best_match.name == "gmail_reply":
-                body = best_match_obj.group(1).strip() if best_match_obj.lastindex and best_match_obj.group(1) else ""
-                data = {"action": "reply"}
-                if body:
-                    data["body"] = body
-            elif best_match.name == "gmail_archive":
-                query = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
-                data = {"action": "batch_modify", "query": query, "batch_action": "archive"}
-                if "trash" in text.lower() or "delete" in text.lower():
-                    data["batch_action"] = "trash"
-            elif best_match.name == "calendar_cancel":
-                query = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
-                data = {"action": "delete_event", "query": query}
-            elif best_match.name == "calendar_set_reminder":
-                minutes = int(best_match_obj.group(1)) if best_match_obj.lastindex else 15
-                data = {"action": "set_reminder", "minutes_before": minutes}
-            elif best_match.name == "tasks_create_fast":
-                title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
-                due = best_match_obj.group(2).strip() if best_match_obj.lastindex and len(best_match_obj.groups()) >= 2 and best_match_obj.group(2) else ""
-                data = {"action": "create_task", "title": title}
-                if due:
-                    data["due"] = due
-            elif best_match.name == "tasks_complete_fast":
-                title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
-                data = {"action": "complete_task", "title": title}
-            elif best_match.name == "tasks_delete_fast":
-                title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
-                data = {"action": "delete_task", "title": title}
-            elif best_match.name == "tasks_move_fast":
-                title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
-                target_list = best_match_obj.group(2).strip() if best_match_obj.lastindex and len(best_match_obj.groups()) >= 2 and best_match_obj.group(2) else ""
-                data = {"action": "move_task", "title": title, "target_list": target_list}
-            elif best_match.name == "youtube_latest_video":
-                channel = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
-                data = {"channel": channel}
-            elif best_match.name in ("youtube_hot_mic_refine", "youtube_hot_mic_refine_simple"):
-                channel = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
-                data = {"channel": channel, "hot_mic": True}
+        return best_match, best_match_obj
 
-            if youtube_active:
-                if best_match.name in ("pause_media", "youtube_pause_playback"):
-                    return {
-                        "intent": Intent.YOUTUBE_PLAY.value,
-                        "tool": "youtube_pause",
-                        "data": {},
-                        "confidence": best_match.confidence,
-                        "clarification": best_match.requires_confirmation,
-                        "matched_rule": best_match.name,
-                        "path": "fast",
-                    }
-                elif best_match.name in ("resume_media", "youtube_resume_playback"):
-                    return {
-                        "intent": Intent.YOUTUBE_PLAY.value,
-                        "tool": "youtube_resume",
-                        "data": {},
-                        "confidence": best_match.confidence,
-                        "clarification": best_match.requires_confirmation,
-                        "matched_rule": best_match.name,
-                        "path": "fast",
-                    }
-                elif best_match.name in ("next_track", "youtube_next_video"):
-                    return {
-                        "intent": Intent.YOUTUBE_PLAY.value,
-                        "tool": "youtube_next",
-                        "data": {},
-                        "confidence": best_match.confidence,
-                        "clarification": best_match.requires_confirmation,
-                        "matched_rule": best_match.name,
-                        "path": "fast",
-                    }
-                elif best_match.name in ("previous_track", "youtube_prev_video"):
-                    return {
-                        "intent": Intent.YOUTUBE_PLAY.value,
-                        "tool": "youtube_prev",
-                        "data": {},
-                        "confidence": best_match.confidence,
-                        "clarification": best_match.requires_confirmation,
-                        "matched_rule": best_match.name,
-                        "path": "fast",
-                    }
+    def _extract_rule_data(self, best_match, best_match_obj, text):
+        data = dict(best_match.data)
+        if best_match.name == "set_volume":
+            level = max(0, min(100, int(best_match_obj.group("level"))))
+            data = {"app": "system", "action": "volume_set", "level": level}
+        elif best_match.name in ("focus_window", "minimize_window", "maximize_window", "restore_window", "close_window"):
+            target = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+            data = {"action": data.get("action"), "target": target}
+        elif best_match.name == "tile_windows":
+            apps = [a.strip() for a in best_match_obj.group(1).split(" and ")]
+            data = {"action": "tile", "targets": apps}
+        elif best_match.name == "app_running":
+            target = best_match_obj.group(1).strip()
+            data = {"action": "running", "target": target}
+        elif best_match.name == "gmail_read_email":
+            from_addr = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+            data = {"action": "get_message", "from": from_addr}
+        elif best_match.name == "gmail_reply":
+            body = best_match_obj.group(1).strip() if best_match_obj.lastindex and best_match_obj.group(1) else ""
+            data = {"action": "reply"}
+            if body:
+                data["body"] = body
+        elif best_match.name == "gmail_archive":
+            query = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+            data = {"action": "batch_modify", "query": query, "batch_action": "archive"}
+            if "trash" in text.lower() or "delete" in text.lower():
+                data["batch_action"] = "trash"
+        elif best_match.name == "calendar_cancel":
+            query = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+            data = {"action": "delete_event", "query": query}
+        elif best_match.name == "calendar_set_reminder":
+            minutes = int(best_match_obj.group(1)) if best_match_obj.lastindex else 15
+            data = {"action": "set_reminder", "minutes_before": minutes}
+        elif best_match.name == "tasks_create_fast":
+            title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+            due = best_match_obj.group(2).strip() if best_match_obj.lastindex and len(best_match_obj.groups()) >= 2 and best_match_obj.group(2) else ""
+            data = {"action": "create_task", "title": title}
+            if due:
+                data["due"] = due
+        elif best_match.name == "tasks_complete_fast":
+            title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+            data = {"action": "complete_task", "title": title}
+        elif best_match.name == "tasks_delete_fast":
+            title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+            data = {"action": "delete_task", "title": title}
+        elif best_match.name == "tasks_move_fast":
+            title = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+            target_list = best_match_obj.group(2).strip() if best_match_obj.lastindex and len(best_match_obj.groups()) >= 2 and best_match_obj.group(2) else ""
+            data = {"action": "move_task", "title": title, "target_list": target_list}
+        elif best_match.name == "youtube_latest_video":
+            channel = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+            data = {"channel": channel}
+        elif best_match.name in ("youtube_hot_mic_refine", "youtube_hot_mic_refine_simple"):
+            channel = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+            data = {"channel": channel, "hot_mic": True}
+        elif best_match.name == "youtube_search_general":
+            query = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+            data = {"query": query}
+        elif best_match.name == "youtube_search_select_number":
+            ordinal_map = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+                           "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10}
+            if best_match_obj.lastindex:
+                raw = best_match_obj.group(1).strip().lower() if best_match_obj.group(1) else ""
+                if raw in ordinal_map:
+                    data["result_num"] = ordinal_map[raw]
+                elif raw.isdigit():
+                    data["result_num"] = int(raw)
+        return data
 
-            result = {
-                "intent": best_match.intent.value,
-                "tool": best_match.tool or best_match.intent.value,
-                "data": data,
+    def _build_fast_result(self, best_match, data, text):
+        if text and best_match.name in ("pause_media", "youtube_pause_playback"):
+            return {
+                "intent": Intent.YOUTUBE_PLAY.value,
+                "tool": "youtube_pause",
+                "data": {},
                 "confidence": best_match.confidence,
                 "clarification": best_match.requires_confirmation,
                 "matched_rule": best_match.name,
                 "path": "fast",
             }
-            logger.info(f"Fast route: {best_match.name} -> {best_match.intent.value}, data={data}")
-            return result
+        if text and best_match.name in ("resume_media", "youtube_resume_playback"):
+            return {
+                "intent": Intent.YOUTUBE_PLAY.value,
+                "tool": "youtube_resume",
+                "data": {},
+                "confidence": best_match.confidence,
+                "clarification": best_match.requires_confirmation,
+                "matched_rule": best_match.name,
+                "path": "fast",
+            }
+        if text and best_match.name in ("next_track", "youtube_next_video"):
+            return {
+                "intent": Intent.YOUTUBE_PLAY.value,
+                "tool": "youtube_next",
+                "data": {},
+                "confidence": best_match.confidence,
+                "clarification": best_match.requires_confirmation,
+                "matched_rule": best_match.name,
+                "path": "fast",
+            }
+        if text and best_match.name in ("previous_track", "youtube_prev_video"):
+            return {
+                "intent": Intent.YOUTUBE_PLAY.value,
+                "tool": "youtube_prev",
+                "data": {},
+                "confidence": best_match.confidence,
+                "clarification": best_match.requires_confirmation,
+                "matched_rule": best_match.name,
+                "path": "fast",
+            }
+        return None
 
+    def classify(self, text, hot_mic=False, youtube_active=False):
+        text = text.strip()
+        if not text:
+            return {"intent": Intent.UNKNOWN.value, "confidence": 0.0, "clarification": False}
+
+        # Hot-mic path: fast rules only (need instant yes/no/refine during active session)
         if hot_mic:
+            hot_mic_rules = {"youtube_hot_mic_yes", "youtube_hot_mic_no",
+                             "youtube_hot_mic_refine", "youtube_hot_mic_refine_simple",
+                             "youtube_search_select_number"}
+            best_match, best_match_obj = self._match_rules(text, hot_mic_rules)
+            if best_match:
+                data = self._extract_rule_data(best_match, best_match_obj, text)
+                logger.info(f"Hot-mic fast route: {best_match.name} -> {best_match.intent.value}, data={data}")
+                return {
+                    "intent": best_match.intent.value,
+                    "tool": best_match.tool or best_match.intent.value,
+                    "data": data,
+                    "confidence": best_match.confidence,
+                    "clarification": best_match.requires_confirmation,
+                    "matched_rule": best_match.name,
+                    "path": "fast",
+                }
             return {
                 "intent": Intent.CLARIFICATION.value,
                 "tool": "youtube_ambiguous",
@@ -1281,11 +1369,69 @@ class IntentRouter:
                 "path": "fast",
             }
 
+        # Non-hot-mic: LLM first, fast rules as fallback
+
+        # Step 1: Check urgent fast rules (stop, playback controls, volume, chat)
+        urgent_match, urgent_obj = self._match_rules(text, self.URGENT_RULES)
+        if urgent_match:
+            data = self._extract_rule_data(urgent_match, urgent_obj, text)
+            # Check if this is a YouTube playback control while video is active
+            if youtube_active:
+                result = self._build_fast_result(urgent_match, data, text)
+                if result:
+                    return result
+            logger.info(f"Urgent fast route: {urgent_match.name} -> {urgent_match.intent.value}, data={data}")
+            return {
+                "intent": urgent_match.intent.value,
+                "tool": urgent_match.tool or urgent_match.intent.value,
+                "data": data,
+                "confidence": urgent_match.confidence,
+                "clarification": urgent_match.requires_confirmation,
+                "matched_rule": urgent_match.name,
+                "path": "fast",
+            }
+
+        # Step 2: Consult LLM (Groq)
         llm_result = self._classifier.route(text)
         logger.info(
             f"LLM tool route: intent={llm_result.get('intent')}, "
             f"tool={llm_result.get('tool')}, data={llm_result.get('data')}"
         )
+
+        llm_intent = llm_result.get("intent", Intent.UNKNOWN.value)
+        llm_confidence = llm_result.get("confidence", 0.0)
+
+        # Step 3: If LLM is confident, use its result
+        known_tools = {"youtube_search_latest", "youtube_search", "youtube_play",
+                       "browser_search", "browser_open_url",
+                       "spotify_play", "spotify_control", "spotify_like"}
+        llm_tool = llm_result.get("tool", "")
+        is_known_tool = llm_tool in known_tools
+        if (llm_intent != Intent.UNKNOWN.value and llm_confidence >= 0.7) or \
+           (is_known_tool and llm_confidence >= 0.7):
+            return llm_result
+
+        # Step 4: LLM failed or low confidence — fall back to fast rules
+        logger.info(f"LLM confidence too low ({llm_confidence}), falling back to fast rules...")
+        fallback_match, fallback_obj = self._match_rules(text)
+        if fallback_match:
+            data = self._extract_rule_data(fallback_match, fallback_obj, text)
+            if youtube_active:
+                result = self._build_fast_result(fallback_match, data, text)
+                if result:
+                    return result
+            logger.info(f"Fallback fast route: {fallback_match.name} -> {fallback_match.intent.value}, data={data}")
+            return {
+                "intent": fallback_match.intent.value,
+                "tool": fallback_match.tool or fallback_match.intent.value,
+                "data": data,
+                "confidence": fallback_match.confidence,
+                "clarification": fallback_match.requires_confirmation,
+                "matched_rule": fallback_match.name,
+                "path": "fast_fallback",
+            }
+
+        # Step 5: Nothing worked — return LLM result as-is (even if low confidence)
         return llm_result
 
     def execute_permission_gate(self, intent_label):

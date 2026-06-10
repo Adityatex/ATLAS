@@ -181,79 +181,115 @@ class BrowserService:
         result = self._mcp.evaluate(js)
         return (result or "").strip()
 
-    def navigate_to_channel_videos(self, channel_name):
+    def get_channel_name(self):
+        """Extract the channel display name from the current YouTube channel page DOM."""
+        js = """
+        (() => {
+            const selectors = [
+                '#channel-header yt-formatted-string#text',
+                '#channel-header yt-formatted-string#channel-title',
+                '#channel-title',
+                '#page-header yt-formatted-string#text',
+                'ytd-c4-tabbed-header-renderer yt-formatted-string#text',
+                '#channel-header-container yt-formatted-string#text',
+                'meta[itemprop="name"]',
+                'meta[property="og:title"]'
+            ];
+            for (const sel of selectors) {
+                const el = document.querySelector(sel);
+                if (el) {
+                    const text = (el.innerText || el.textContent || el.getAttribute('content') || '').trim();
+                    if (text && text.length > 0 && text.length < 100) return text;
+                }
+            }
+            return '';
+        })()
+        """
+        result = self._mcp.evaluate(js)
+        return (result or "").strip()
+
+    def search_channel(self, channel_name):
+        """Search YouTube for a channel and return the handle of the top channel result."""
         import urllib.parse
-        if channel_name.startswith("@"):
-            url = f"https://www.youtube.com/{channel_name}/videos"
-            self._mcp.navigate(url)
-            # Wait for videos to load (up to 15s)
-            for _ in range(30):
-                time.sleep(0.5)
-                if self.get_visible_videos():
-                    break
-            return True
-
-        # Try direct handle navigation first
-        channel_clean = channel_name.strip().replace(" ", "")
-        url = f"https://www.youtube.com/@{channel_clean}/videos"
-        logger.info(f"Navigating to direct handle URL: {url}")
-        self._mcp.navigate(url)
-
-        # Wait up to 15.0s for videos to load
-        videos = None
-        for i in range(30):  # 30 * 0.5s = 15.0s
-            time.sleep(0.5)
-            videos = self.get_visible_videos()
-            if videos:
-                logger.info(f"Direct handle navigation succeeded for: @{channel_clean} (loaded in {0.5 * (i+1)}s)")
-                return True
-
-        # If we have 0 videos, let's verify if this is actually a 404 page
-        title = self.get_page_title()
-        page_text = self.get_page_text()
-        is_404 = "404" in title or "This page isn't available" in page_text or "Try searching for something else" in page_text
-
-        if not is_404:
-            logger.info(f"Direct handle page @{channel_clean} is likely valid (no 404 indicators found). Continuing on page.")
-            return True
-
-        # Direct handle returned 404. Fall back to search for resolving correct handle.
-        logger.info(f"Direct handle @{channel_clean} returned 404. Searching YouTube for handle...")
         search_query = urllib.parse.quote_plus(channel_name)
         search_url = f"https://www.youtube.com/results?search_query={search_query}"
+        logger.info(f"Searching YouTube for channel '{channel_name}' via: {search_url}")
         self._mcp.navigate(search_url)
-        time.sleep(2.5)
+        time.sleep(3.0)
 
-        # Extract first channel handle containing /@
         js = r"""
         (() => {
-            const links = document.querySelectorAll('a[href*="/@"]');
-            for (const link of links) {
-                const href = link.getAttribute('href');
-                if (href) {
-                    const match = href.match(/\/(@[a-zA-Z0-9_\\-\\.]+)/);
-                    if (match) return match[1];
+            // Primary: find ytd-channel-renderer elements
+            const renderers = document.querySelectorAll('ytd-channel-renderer');
+            for (const renderer of renderers) {
+                const link = renderer.querySelector('a[href*="/@"]');
+                if (link) {
+                    const href = link.getAttribute('href');
+                    const match = href.match(/\/(@[a-zA-Z0-9_\-\.]+)/);
+                    if (match) {
+                        const titleEl = renderer.querySelector('#channel-title, yt-formatted-string#text');
+                        const title = titleEl ? (titleEl.innerText || titleEl.textContent || '').trim() : '';
+                        return JSON.stringify({handle: match[1], title: title});
+                    }
                 }
+            }
+            // Fallback: look for any channel links in results
+            const allLinks = document.querySelectorAll('a[href*="/@"]');
+            for (const link of allLinks) {
+                const href = link.getAttribute('href');
+                const match = href.match(/\/(@[a-zA-Z0-9_\-\.]+)/);
+                if (match) return JSON.stringify({handle: match[1], title: ''});
             }
             return null;
         })()
         """
-        handle = self._mcp.evaluate(js)
-        if handle:
-            logger.info(f"Resolved channel handle via search results: {handle}")
-            url = f"https://www.youtube.com/{handle}/videos"
-            self._mcp.navigate(url)
-            # Wait for videos to load
-            for _ in range(10):
-                time.sleep(0.5)
-                if self.get_visible_videos():
-                    break
-            return True
+        result = self._mcp.evaluate(js)
+        if result:
+            try:
+                data = json.loads(result) if isinstance(result, str) else result
+                if data and data.get("handle"):
+                    logger.info(f"Found channel via YouTube search: {data['handle']} (title: {data.get('title', 'N/A')})")
+                    return data["handle"]
+            except (json.JSONDecodeError, TypeError):
+                pass
+        logger.warning(f"Could not find a channel for '{channel_name}' in search results.")
+        return None
+
+    def navigate_to_channel_videos(self, channel_name):
+        import urllib.parse
+        if channel_name.startswith("@"):
+            handle = channel_name
         else:
-            logger.warning(f"Could not resolve handle for '{channel_name}', continuing with original URL")
-            url = f"https://www.youtube.com/@{channel_clean}/videos"
-            self._mcp.navigate(url)
-            return False
+            # Step 1: Search YouTube for the channel name to find the correct handle
+            logger.info(f"Resolving channel '{channel_name}' via YouTube search...")
+            handle = self.search_channel(channel_name)
+
+            if not handle:
+                # Fallback: try direct handle construction (stripping spaces)
+                logger.info(f"Search did not resolve a channel, trying direct handle @{channel_name.replace(' ', '')}...")
+                channel_clean = channel_name.strip().replace(" ", "")
+                handle = f"@{channel_clean}"
+
+        # Step 2: Navigate to the resolved handle's videos page
+        url = f"https://www.youtube.com/{handle}/videos"
+        logger.info(f"Navigating to channel videos: {url}")
+        self._mcp.navigate(url)
+
+        # Wait up to 15.0s for videos to load
+        for i in range(30):
+            time.sleep(0.5)
+            if self.get_visible_videos():
+                logger.info(f"Channel videos loaded for {handle} (took {0.5 * (i+1):.1f}s)")
+                return True
+
+        # If no videos found, try sorting by date
+        self.sort_by_date_added()
+        time.sleep(2.0)
+        if self.get_visible_videos():
+            return True
+
+        logger.warning(f"No videos found for handle {handle}")
+        return False
 
     def sort_by_date_added(self):
         js = """

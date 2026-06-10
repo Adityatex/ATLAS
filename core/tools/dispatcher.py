@@ -45,6 +45,12 @@ class TaskDispatcher:
             elif tool_name in ("youtube_search_latest",):
                 TaskDispatcher.process_youtube_search_latest(core, original_text, stop_event=stop_event)
 
+            elif tool_name in ("youtube_search",):
+                TaskDispatcher.process_youtube_search(core, original_text, stop_event=stop_event)
+
+            elif tool_name in ("youtube_search_select",):
+                TaskDispatcher.process_youtube_search_select(core, original_text, stop_event=stop_event)
+
             elif tool_name in ("youtube_play_pip",):
                 TaskDispatcher.process_youtube_play_pip(core, original_text, stop_event=stop_event)
 
@@ -382,6 +388,149 @@ class TaskDispatcher:
         except Exception as e:
             logger.error(f"YouTube search_latest error: {e}")
             core.speaker.speak("I ran into an error finding the latest video.")
+            core.wake_engine.resume()
+
+    @staticmethod
+    def process_youtube_search(core, query, stop_event=None):
+        try:
+            # If query looks like a full sentence (LLM path), extract search term
+            import re as _re
+            _search_match = _re.search(r"(?:search|find)\s+(?:on\s+|in\s+)?youtube\s+(?:for\s+)?(.+?)\s*$", query, _re.IGNORECASE)
+            if _search_match:
+                query = _search_match.group(1).strip()
+
+            logger.info(f"YouTube search started: query={query}")
+            if not core.browser_service.is_running:
+                core.browser_service.start()
+
+            TaskDispatcher._restore_browseros(core)
+
+            search_query = query.strip()
+            core.browser_service.open_youtube(search_query)
+            time.sleep(2.5)
+
+            # Scrape visible videos from search results
+            videos = core.browser_service.get_visible_videos()
+            logger.info(f"Found {len(videos)} videos for search query '{search_query}'")
+
+            if not videos:
+                core.speaker.speak(f"I couldn't find any results for {search_query} on YouTube.")
+                core.wake_engine.resume()
+                return
+
+            # Build speech output with numbered results
+            result_lines = []
+            for i, v in enumerate(videos[:5], 1):
+                title = v.get("title", "Untitled")
+                relative_time = v.get("relativeTime", "")
+                result_lines.append(f"{i}. {title} ({relative_time})")
+
+            tts_message = f"Here are the top results for {search_query}. " + ". ".join(
+                f"{i}: {v.get('title', 'Untitled')}" for i, v in enumerate(videos[:5], 1)
+            ) + ". Which one would you like to watch?"
+
+            core.active_context = {
+                "task": "youtube_search_hot_mic",
+                "text": f"Search YouTube for {search_query}",
+                "data": {
+                    "query": search_query,
+                    "results": videos[:5],
+                },
+            }
+
+            core.hud.set_pending_action(
+                command=f"Search YouTube for {search_query}",
+                category="youtube",
+                title="YouTube Search",
+                preview=f"Found {len(videos[:5])} results",
+                target="YouTube",
+            )
+
+            core.hud.set_browser(status="results", target="YouTube", result=f"Search: {search_query}", pip=False)
+
+            if not (stop_event and stop_event.is_set()):
+                core.speaker.speak(core._naturalize(tts_message))
+
+            core._start_hot_mic_listening()
+
+        except Exception as e:
+            logger.error(f"YouTube search error: {e}")
+            core.speaker.speak("I ran into an error searching YouTube.")
+            core.wake_engine.resume()
+
+    @staticmethod
+    def process_youtube_search_select(core, user_text, stop_event=None):
+        try:
+            logger.info(f"YouTube search select: text={user_text}")
+            ctx = core.active_context
+            if not ctx or ctx.get("task") != "youtube_search_hot_mic":
+                logger.warning("No active youtube_search_hot_mic context for selection")
+                core.speaker.speak("Sorry, I don't have any search results to pick from.")
+                core.wake_engine.resume()
+                return
+
+            results = ctx.get("data", {}).get("results", [])
+            if not results:
+                core.speaker.speak("No results were found to select from.")
+                core.wake_engine.resume()
+                return
+
+            selected_video = None
+            text_lower = user_text.lower().strip()
+
+            # 1. Try numbered selection
+            num_match = re.search(r"(?i)(?:number\s*)?(\d+)(?:st|nd|rd|th)?\s*$", text_lower)
+            if num_match:
+                idx = int(num_match.group(1)) - 1
+                if 0 <= idx < len(results):
+                    selected_video = results[idx]
+                    logger.info(f"User selected result #{idx + 1}: {selected_video.get('title')}")
+
+            # 2. Try ordinal word (first, second, third, etc.)
+            if not selected_video:
+                ordinals = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4,
+                            "1st": 0, "2nd": 1, "3rd": 2, "4th": 3, "5th": 4}
+                for word, idx in ordinals.items():
+                    if word in text_lower and idx < len(results):
+                        selected_video = results[idx]
+                        logger.info(f"User selected ordinal '{word}' -> result #{idx + 1}: {selected_video.get('title')}")
+                        break
+
+            # 3. Try title-based matching (substring match)
+            if not selected_video:
+                for v in results:
+                    title = v.get("title", "").lower()
+                    # Check if user text is contained in title or title is contained in user text
+                    if title and (text_lower in title or any(word in title for word in text_lower.split() if len(word) > 3)):
+                        selected_video = v
+                        logger.info(f"User selected by title match: {v.get('title')}")
+                        break
+
+            if not selected_video:
+                core.active_context = ctx  # Restore context for re-prompt
+                core.speaker.speak(f"Sorry, I didn't catch which one. Please say the number or name. " + ". ".join(
+                    f"{i}: {v.get('title', 'Untitled')}" for i, v in enumerate(results, 1)
+                ))
+                core._start_hot_mic_listening()
+                return
+
+            # Navigate to the selected video and play it
+            video_url = selected_video.get("url", "")
+            if not video_url:
+                core.speaker.speak("Sorry, I couldn't find the URL for that video.")
+                core.wake_engine.resume()
+                return
+
+            # Clear the selection context
+            core.active_context = None
+            core.hud.clear_pending_action()
+
+            # Play the selected video
+            TaskDispatcher.process_youtube_play_pip(core, video_url, stop_event)
+
+        except Exception as e:
+            logger.error(f"YouTube search select error: {e}")
+            core.speaker.speak("I ran into an error playing that video.")
             core.wake_engine.resume()
 
     @staticmethod

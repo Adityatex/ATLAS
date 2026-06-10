@@ -65,6 +65,22 @@ class YouTubeAgent:
                 data={"channel": ""},
             )
 
+        if action == "youtube_search" and query:
+            if not confirmed:
+                return YouTubeResult(
+                    ok=True,
+                    user_message=f"Search YouTube for '{query}'?",
+                    action="youtube_search",
+                    data={"query": query},
+                    requires_confirmation=True,
+                )
+            return YouTubeResult(
+                ok=True,
+                user_message=f"Searching YouTube for {query}.",
+                action="youtube_search",
+                data={"query": query},
+            )
+
         if action == "search" and query:
             search_query = self._build_search_query(query)
             search_url = f"https://www.youtube.com/results?search_query={search_query}"
@@ -171,6 +187,18 @@ class YouTubeAgent:
                     return {"action": "search_latest_contextual", "channel": ""}
                 if channel.lower() in ("youtube", "video", "upload"):
                     return {"action": "search_latest_contextual", "channel": ""}
+
+        search_patterns = [
+            r"(?:search|find)\s+(?:on\s+|in\s+)?youtube\s+(?:for\s+)?(.+?)\s*$",
+            r"(?:search|find)\s+(?:youtube\s+)?(?:videos?\s+)?(?:about|for|on)\s+(.+?)\s*$",
+            r"look\s+up\s+(.+?)\s+on\s+youtube\s*$",
+        ]
+        for pat in search_patterns:
+            m = re.search(pat, text, re.IGNORECASE)
+            if m:
+                query = m.group(1).strip() if m.group(1) else ""
+                if query:
+                    return {"action": "youtube_search", "query": query}
 
         play_patterns = [
             r"(?:play|watch|put on)\s+(.+?)\s+(?:on\s+)?(?:youtube|video)",
