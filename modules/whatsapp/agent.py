@@ -1,0 +1,532 @@
+import asyncio
+import subprocess
+import threading
+import time
+from concurrent.futures import TimeoutError
+from pathlib import Path
+from typing import Optional, Callable, Any
+
+import aiohttp
+
+from core.logger import logger
+from modules.whatsapp.state import WAState, WAContext
+from modules.whatsapp.bridge_client import WABridgeClient
+from modules.whatsapp.contact_resolver import ContactResolver
+from modules.whatsapp.notification_manager import NotificationManager
+from modules.whatsapp.reply_orchestrator import ReplyOrchestrator
+from modules.whatsapp.confirmation import ConfirmationManager
+from modules.whatsapp.composer import Composer
+from modules.whatsapp.audio_recorder import AudioRecorder
+
+
+ROOT = Path(__file__).resolve().parents[2]
+BRIDGE_DIR = ROOT / "services" / "wa-bridge"
+BRIDGE_SCRIPT = BRIDGE_DIR / "index.js"
+_BRIDGE_READY_TIMEOUT = 45.0
+
+
+class WhatsAppAgent:
+    def __init__(self, config: dict, hud=None, brain=None, speaker=None):
+        wa_cfg = config.get("wa_bridge", {})
+        self._host = wa_cfg.get("host", "127.0.0.1")
+        self._port = int(wa_cfg.get("port", 8080))
+        self._auto_start = wa_cfg.get("auto_start", True)
+
+        self.bridge = WABridgeClient(host=self._host, port=self._port)
+        self.context = WAContext()
+        self._initialized = False
+
+        self.hud = hud
+        self.brain = brain
+        self.speaker = speaker
+
+        self._bridge_process: Optional[subprocess.Popen] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._loop_thread: Optional[threading.Thread] = None
+
+        self._resolver = ContactResolver()
+        self._notifier = NotificationManager(self)
+        self._orchestrator = ReplyOrchestrator(self)
+        self._confirmer = ConfirmationManager(self)
+        self._composer = Composer(config)
+        self._audio = AudioRecorder()
+        self._contact_cache: list = []
+        self._contact_cache_time: float = 0
+        self._polling_running = False
+        self._polling_thread: Optional[threading.Thread] = None
+
+    @property
+    def is_initialized(self) -> bool:
+        return self._initialized
+
+    # ── Lifecycle (synchronous, called from main thread) ──
+
+    def start(self):
+        if self._loop is not None:
+            logger.warning("WhatsApp agent already started")
+            return
+
+        if self._auto_start:
+            self._start_bridge_process()
+
+        if not self._wait_for_bridge():
+            logger.error("WA bridge did not start, WhatsApp agent unavailable")
+            return
+
+        self._loop = asyncio.new_event_loop()
+        self._loop_thread = threading.Thread(target=self._run_event_loop, daemon=True, name="wa-agent-loop")
+        self._loop_thread.start()
+
+        future = asyncio.run_coroutine_threadsafe(self._async_init(), self._loop)
+        try:
+            future.result(timeout=60.0)
+        except TimeoutError:
+            logger.error("WhatsApp agent initialization timed out")
+        except Exception as e:
+            logger.error(f"WhatsApp agent initialization failed: {e}")
+
+    def stop(self):
+        self._polling_running = False
+        if self._loop and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._async_shutdown(), self._loop)
+            self._loop.call_soon_threadsafe(self._loop.stop)
+        if self._loop_thread:
+            self._loop_thread.join(timeout=5)
+            self._loop_thread = None
+        if self._loop and not self._loop.is_closed():
+            self._loop.close()
+            self._loop = None
+        if self._bridge_process:
+            self._bridge_process.terminate()
+            try:
+                self._bridge_process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self._bridge_process.kill()
+            self._bridge_process = None
+        logger.info("WhatsApp agent stopped")
+
+    def _run_event_loop(self):
+        asyncio.set_event_loop(self._loop)
+        try:
+            self._loop.run_forever()
+        finally:
+            self._loop.close()
+
+    async def _async_init(self):
+        await self.bridge.connect()
+        self.bridge.on_event(self._on_ws_event)
+        success = await self.initialize_session()
+        if not success:
+            logger.warning("WhatsApp session not yet ready, will retry in background")
+        return success
+
+    async def _async_shutdown(self):
+        await self.bridge.disconnect()
+        self._loop.stop()
+
+    # ── Bridge Process Management ──
+
+    def _start_bridge_process(self):
+        if self._bridge_process and self._bridge_process.poll() is None:
+            return
+        logger.info(f"Starting WA bridge: node {BRIDGE_SCRIPT}")
+        self._bridge_process = subprocess.Popen(
+            ["node", str(BRIDGE_SCRIPT)],
+            cwd=str(BRIDGE_DIR),
+            env={"WA_BRIDGE_PORT": str(self._port), **__import__("os").environ},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        logger.info(f"WA bridge PID: {self._bridge_process.pid}")
+
+    def _wait_for_bridge(self) -> bool:
+        start = time.time()
+        while time.time() - start < _BRIDGE_READY_TIMEOUT:
+            try:
+                import urllib.request
+                resp = urllib.request.urlopen(f"http://{self._host}:{self._port}/status", timeout=2)
+                if resp.status == 200:
+                    logger.info("WA bridge is ready")
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.5)
+        logger.error("WA bridge did not become ready within timeout")
+        return False
+
+    # ── Session Initialization ──
+
+    async def initialize_session(self) -> bool:
+        try:
+            status = await self.bridge.get_status()
+        except Exception as e:
+            logger.error(f"Failed to get WA bridge status: {e}")
+            return False
+
+        state = status.get("state", "")
+
+        if state == "CONNECTED":
+            logger.info("WhatsApp session already connected")
+            self.context.state = WAState.IDLE
+            self._initialized = True
+            self.refresh_contacts()
+            self._update_hud_state()
+            return True
+
+        elif state == "QR_REQUIRED":
+            self.context.state = WAState.QR_DISPLAYED
+            qr_data = status.get("qr")
+            if qr_data and self.hud and hasattr(self.hud, "show_qr"):
+                self.hud.show_qr(qr_data)
+            if self.speaker:
+                self.speaker.speak("Please scan the QR code on screen to link WhatsApp.")
+
+            while True:
+                await asyncio.sleep(3)
+                s = await self.bridge.get_status()
+                if s.get("state") == "CONNECTED":
+                    break
+
+            if self.hud and hasattr(self.hud, "hide_qr"):
+                self.hud.hide_qr()
+            self.context.state = WAState.IDLE
+            self._initialized = True
+            self.refresh_contacts()
+            logger.info("WhatsApp session established via QR")
+            return True
+
+        elif state == "DISCONNECTED":
+            logger.error("WhatsApp phone is disconnected")
+            if self.speaker:
+                self.speaker.speak("WhatsApp is disconnected. Please check your phone.")
+            return False
+
+        else:
+            logger.info(f"WA bridge state: {state}, waiting for QR or connection")
+            return False
+
+    # ── Synchronous Helpers (call from any thread) ──
+
+    def _sync(self, coro, timeout: float = 15.0):
+        if self._loop is None or not self._loop.is_running():
+            raise RuntimeError("WhatsApp agent event loop is not running")
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        return future.result(timeout=timeout)
+
+    # ── Contact Cache & Resolver ──
+
+    def refresh_contacts(self, force: bool = False) -> list:
+        now = time.time()
+        if not force and self._contact_cache and (now - self._contact_cache_time) < 300:
+            return self._contact_cache
+        try:
+            self._contact_cache = self._sync(self.bridge.get_contacts(), timeout=30.0)
+            self._contact_cache_time = now
+            self._resolver.rebuild(self._contact_cache)
+            logger.info(f"Refreshed {len(self._contact_cache)} contacts")
+        except Exception as e:
+            logger.error(f"Failed to refresh contacts: {e}")
+        return self._contact_cache
+
+    def get_cached_contacts(self) -> list:
+        return self._contact_cache
+
+    def resolve_contact(self, query: str) -> dict:
+        """Three-layer fuzzy + phonetic contact resolution.
+
+        Returns: {status: 'found'|'disambiguate'|'none', contact: ..., alternatives: [...]}
+        """
+        if not self._contact_cache:
+            self.refresh_contacts()
+        return self._resolver.resolve(query)
+
+    # ── Event Handler (runs in event loop thread) ──
+
+    async def _on_ws_event(self, data: dict):
+        event_type = data.get("type")
+        if event_type == "message_incoming":
+            await self._handle_incoming_message(data.get("data", {}))
+        elif event_type == "message_create":
+            await self._handle_message_create(data.get("data", {}))
+        elif event_type == "state":
+            await self._handle_state_change(data.get("state"), data.get("reason"))
+
+    async def _handle_incoming_message(self, msg: dict):
+        self._notifier.handle_incoming(msg)
+        self._update_hud_state()
+
+    async def _handle_message_create(self, msg: dict):
+        self._confirmer.check_ws_confirmation(msg)
+
+    async def _handle_state_change(self, state: str, reason: Optional[str] = None):
+        logger.info(f"WA bridge state changed: {state} reason={reason}")
+        if state == "DISCONNECTED":
+            self._initialized = False
+            self.context.state = WAState.IDLE
+            if self.speaker:
+                self.speaker.speak("Your phone appears offline. WhatsApp is unavailable.")
+        elif state == "CONNECTED" and not self._initialized:
+            self._initialized = True
+            self.context.state = WAState.IDLE
+        self._update_hud_state()
+
+    # ── Send Actions (thread-safe) ──
+
+    def send_text(self, chat_id: str, text: str) -> dict:
+        return self._sync(self.bridge.send_text(chat_id, text))
+
+    def send_media(self, chat_id: str, base64_data: str, mimetype: str,
+                   filename: str, caption: str = "", ptt: bool = False) -> dict:
+        return self._sync(
+            self.bridge.send_media(chat_id, base64_data, mimetype, filename, caption, ptt)
+        )
+
+    def send_to_chat(self, chat_id: str, text: str, contact_name: str = "") -> dict:
+        """Send text to a known chat_id. Logs and returns the result."""
+        logger.info(f"Sending WA message to {contact_name or chat_id}: {text[:60]}")
+        result = self.send_text(chat_id, text)
+        if result.get("status") == "sent":
+            self.hud.add_event("whatsapp", f"Message sent to {contact_name or chat_id}")
+            self._update_hud_state()
+        return result
+
+    def send_message_to_contact(self, query: str, text: str) -> dict:
+        """Resolve a contact name, then send a message to them.
+
+        Returns: send result if found, or resolve dict if ambiguous/missing.
+        """
+        resolved = self.resolve_contact(query)
+        if resolved["status"] != "found":
+            logger.warning(f"Contact resolve failed for '{query}': {resolved['status']}")
+            return resolved
+        contact = resolved["contact"]
+        return self.send_to_chat(contact["id"], text, contact_name=contact.get("name", query))
+
+    # ── Browser Actions (thread-safe) ──
+
+    def browser_navigate_to_chat(self, chat_id: str):
+        phone = chat_id.replace("@c.us", "").replace("@g.us", "")
+        self._sync(self.bridge.browser_navigate(phone))
+
+    def browser_type_message(self, text: str):
+        self._sync(self.bridge.browser_type(text))
+
+    def browser_press_key(self, key: str):
+        self._sync(self.bridge.browser_press_key(key))
+
+    def get_active_chat(self) -> Optional[dict]:
+        try:
+            result = self._sync(self.bridge.get_active_chat())
+        except Exception:
+            return None
+        rtype = result.get("type")
+        if rtype == "name":
+            return {"id": None, "name": result.get("value")}
+        elif rtype == "phone":
+            return {"id": f"{result.get('value')}@c.us", "name": result.get("value")}
+        return None
+
+    def browser_show(self):
+        self._sync(self.bridge.browser_show())
+
+    # ── Active Chat Polling ──
+
+    def start_active_chat_polling(self):
+        if self._polling_running:
+            return
+        self._polling_running = True
+        self._polling_thread = threading.Thread(target=self._polling_loop, daemon=True, name="wa-poll")
+        self._polling_thread.start()
+        logger.info("Active chat polling started")
+
+    def stop_active_chat_polling(self):
+        self._polling_running = False
+
+    def _polling_loop(self):
+        while self._polling_running:
+            try:
+                if self.context.state == WAState.BROWSER_VISIBLE:
+                    self._orchestrator.poll_active_chat()
+                time.sleep(2.0)
+            except Exception as e:
+                logger.debug(f"Active chat poll error: {e}")
+                time.sleep(2.0)
+
+    # ── Orchestrator Delegation (thread-safe) ──
+
+    def open_browser_to_notification(self) -> bool:
+        return self._orchestrator.open_from_notification()
+
+    def prepare_message_in_active_chat(self, text: str) -> bool:
+        return self._orchestrator.prepare_message_for_active_chat(text)
+
+    def navigate_to_contact(self, contact_query: str) -> Optional[str]:
+        return self._orchestrator.navigate_to_contact(contact_query)
+
+    def confirm_browser_send(self) -> bool:
+        return self._orchestrator.confirm_browser_send()
+
+    def cancel_prepared_message(self):
+        self._orchestrator.cancel_prepared_message()
+
+    # ── Confirmation ──
+
+    def handle_confirm(self, text: str) -> bool:
+        if self._confirmer.is_confirm(text):
+            return self._confirmer.handle_voice_confirm()
+        return False
+
+    def handle_cancel(self, text: str) -> bool:
+        if self._confirmer.is_cancel(text):
+            return self._confirmer.handle_voice_cancel()
+        return False
+
+    # ── Composer ──
+
+    def draft_message(self, intent: str, contact: str = "", tone: str = "casual") -> Optional[str]:
+        return self._composer.draft_message(intent, contact, tone)
+
+    # ── Audio Recording ──
+
+    def start_voice_note(self):
+        self._audio.start()
+
+    def stop_voice_note(self) -> Optional[str]:
+        return self._audio.stop()
+
+    # ── Flow D: HUD Reply Mode ──
+
+    def prepare_hud_reply(self, text: str) -> bool:
+        notif = self.context.last_notification
+        if not notif:
+            logger.warning("No notification for HUD reply")
+            return False
+
+        chat_id = notif.get("chat_id", "")
+        contact_name = notif.get("contact_name", "Unknown")
+
+        self.context.state = WAState.HUD_REPLY_COMPOSING
+        self.context.pending_message = {
+            "text": text,
+            "chat_id": chat_id,
+            "contact_name": contact_name,
+            "mode": "hud",
+            "attachments": [],
+            "audio_path": None,
+        }
+
+        if self.speaker:
+            self.speaker.speak(
+                f"Reply ready for {contact_name}. Say send it, or use the attach and audio buttons on the HUD."
+            )
+        logger.info(f"Flow D: HUD reply prepared for {contact_name}")
+        return True
+
+    def confirm_hud_send(self) -> bool:
+        pending = self.context.pending_message
+        if not pending or pending.get("mode") != "hud":
+            return False
+
+        chat_id = pending["chat_id"]
+        text = pending.get("text", "")
+        audio_path = pending.get("audio_path")
+        contact_name = pending.get("contact_name", "Unknown")
+
+        try:
+            if audio_path:
+                import base64
+                with open(audio_path, "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode()
+                self.send_media(chat_id, b64, "audio/ogg; codecs=opus", "voice.ogg", ptt=True)
+                AudioRecorder.cleanup(audio_path)
+            elif pending.get("attachments"):
+                import base64
+                for att in pending["attachments"]:
+                    with open(att["path"], "rb") as f:
+                        b64 = base64.b64encode(f.read()).decode()
+                    self.send_media(chat_id, b64, att["mimetype"], att["filename"], caption=text)
+            else:
+                self.send_text(chat_id, text)
+
+            self.context.state = WAState.IDLE
+            self.context.pending_message = None
+            if self.speaker:
+                self.speaker.speak(f"Sent to {contact_name}.")
+            self._update_hud_state()
+            logger.info(f"HUD send confirmed for {contact_name}")
+            return True
+        except Exception as e:
+            logger.error(f"HUD send failed: {e}")
+            return False
+
+    # ── Flow E: LLM Compose ──
+
+    def create_and_send_message(self, intent: str, contact_query: str, tone: str = "casual") -> Optional[str]:
+        drafted = self.draft_message(intent, contact_query, tone)
+        if not drafted:
+            if self.speaker:
+                self.speaker.speak("I had trouble composing that message.")
+            return None
+
+        if self.speaker:
+            self.speaker.speak(
+                f"I've drafted a message. It says: {drafted[:100]}..."
+            )
+
+        resolved = self.resolve_contact(contact_query)
+        if resolved["status"] != "found":
+            if resolved["status"] == "disambiguate":
+                names = [c.get("name", "?") for c in resolved.get("alternatives", [])]
+                if self.speaker:
+                    self.speaker.speak(
+                        f"I found multiple contacts named {contact_query}. "
+                        f"Did you mean {' or '.join(names)}?"
+                    )
+            return drafted
+
+        contact = resolved["contact"]
+        target_id = contact["id"]
+        target_name = contact.get("name", contact_query)
+        phone = target_id.replace("@c.us", "").replace("@g.us", "")
+
+        self.browser_navigate_to_chat(target_id)
+        self.browser_type_message(drafted)
+
+        self.context.state = WAState.MESSAGE_PREPARED
+        self.context.active_chat_id = target_id
+        self.context.active_chat_name = target_name
+        self.context.pending_message = {
+            "text": drafted,
+            "chat_id": target_id,
+            "contact_name": target_name,
+            "mode": "browser",
+        }
+
+        if self.speaker:
+            self.speaker.speak(
+                f"I've typed the message for {target_name}. Say send it when ready."
+            )
+        return drafted
+
+    # ── HUD State Sync ──
+
+    def _get_wa_status(self) -> str:
+        if self.context.state == WAState.QR_DISPLAYED:
+            return "qr"
+        if self._initialized:
+            return "connected"
+        return "disconnected"
+
+    def _update_hud_state(self):
+        if not self.hud:
+            return
+        try:
+            self.hud.set_wa_state(
+                status=self._get_wa_status(),
+                active_chat=self.context.active_chat_name or "",
+                unread=self._notifier.pending_count,
+                last_message=self.context.last_notification.get("body", "") if self.context.last_notification else "",
+                last_contact=self.context.last_notification.get("contact_name", "") if self.context.last_notification else "",
+            )
+        except Exception as e:
+            logger.debug(f"HUD WA state update failed: {e}")

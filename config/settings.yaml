@@ -93,6 +93,11 @@ spotify:
   client_secret: ""
   refresh_token: ""
 
+wa_bridge:
+  host: "127.0.0.1"
+  port: 8080
+  auto_start: true
+
 browseros:
   enabled: true
   mcp_url: "http://127.0.0.1:9000/mcp"

@@ -48,6 +48,13 @@ class HudBridge:
             "result": "",
             "pip": False,
         }
+        self._wa_state = {
+            "status": "disconnected",
+            "active_chat": "",
+            "unread": 0,
+            "last_message": "",
+            "last_contact": "",
+        }
         self._system_state = {
             "cpu": 0.0,
             "memory": 0.0,
@@ -108,6 +115,18 @@ class HudBridge:
             if result:
                 self._browser_state["result"] = result
             self._browser_state["pip"] = pip
+
+    def set_wa_state(self, status="", active_chat="", unread=-1, last_message="", last_contact=""):
+        with self._lock:
+            if status:
+                self._wa_state["status"] = status
+            self._wa_state["active_chat"] = active_chat
+            if unread >= 0:
+                self._wa_state["unread"] = unread
+            if last_message:
+                self._wa_state["last_message"] = last_message
+            if last_contact:
+                self._wa_state["last_contact"] = last_contact
 
     def set_pending_action(self, command="", category="", title="", preview="", target=""):
         with self._lock:
@@ -195,6 +214,7 @@ class HudBridge:
                 "recentEvents": list(self._recent_events),
                 "persona": self._core.persona.current if hasattr(self._core, "persona") else "butler",
                 "emailSession": self._core.get_active_email_session() if hasattr(self._core, "get_active_email_session") else None,
+                "whatsapp": dict(self._wa_state),
             }
 
     def _run_server(self):

@@ -37,7 +37,7 @@ from core.persona import PersonaManager
 from core.hud_bridge import HudBridge
 from core.tools.vision_agent import VisionAgent
 from core.tools.filesystem_agent import FilesystemAgent
-from core.tools.whatsapp_agent import WhatsAppAgent
+from modules.whatsapp.agent import WhatsAppAgent
 from core.tools.gmail_agent import GmailAgent
 from core.tools.calendar_agent import CalendarAgent
 from core.tools.tasks_agent import TasksAgent
@@ -72,6 +72,7 @@ class AtlasCore:
         )
         
         self.desktop = DesktopToolWrapper(config_path)
+        self.desktop.set_core(self)
 
         browseros_cfg = self.config.get("browseros", {})
         self.browseros_mcp = BrowserOSMCPClient(
@@ -83,7 +84,12 @@ class AtlasCore:
         self.task_orchestrator = TaskOrchestrator(self.browser_service, self.brain.cloud_client, self.brain.local_client)
         
         self.files = FilesystemAgent()
-        self.whatsapp = WhatsAppAgent()
+        self.whatsapp = WhatsAppAgent(
+            config=self.config,
+            hud=self.hud,
+            brain=self.brain,
+            speaker=self.speaker,
+        )
         self.gmail = GmailAgent(llm_client=self.brain.cloud_client, summarize_client=self.brain.gemma_client)
         self.gmail.core = self
         self.calendar = CalendarAgent(llm_client=self.brain.cloud_client)
@@ -139,6 +145,7 @@ class AtlasCore:
         self.hud.start()
         self.desktop.start_background_services()
         self.wake_engine.start()
+        self.whatsapp.start()
         logger.info(f"Wake word armed: {self.wake_engine.stats}")
         
         # Spawn YouTube playback monitor thread
@@ -158,6 +165,7 @@ class AtlasCore:
         self.vision.stop_stream()
         self.browser_service.stop()
         self.desktop.stop_background_services()
+        self.whatsapp.stop()
         os._exit(0)
 
     def start_youtube_playback(self):
@@ -677,8 +685,8 @@ class AtlasCore:
             TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=data)
             return True
 
-        if intent in (Intent.YOUTUBE_PLAY.value, Intent.YOUTUBE_SEARCH.value):
-            tool = classification.get("tool", intent)
+        tool = classification.get("tool", intent)
+        if intent in (Intent.YOUTUBE_PLAY.value, Intent.YOUTUBE_SEARCH.value) or tool.startswith("youtube_"):
             if tool == "youtube_search_latest":
                 channel = data.get("channel", "")
                 if not channel and data.get("query"):

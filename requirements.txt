@@ -21,3 +21,5 @@ PyAutoGUI
 playwright-stealth
 httpx
 edge-tts
+jellyfish
+rapidfuzz

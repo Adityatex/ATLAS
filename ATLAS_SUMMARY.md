@@ -35,6 +35,7 @@
 
 ### 4. Advanced Browser Agent
 *   **Autonomous Browsing**: Uses **browser-use** (Playwright-based) to navigate the web, perform research, fill forms, and interact with complex web apps.
+*   **BrowserOS via MCP**: Deep integration with BrowserOS through Model Context Protocol (MCP) for evaluating scripts, precise DOM interactions, and native screenshotting.
 *   **Chrome Profile Integration**: Seamless handoff between ATLAS and the user's primary browser sessions.
 
 ### 5. Computer Vision & System Monitoring
@@ -54,6 +55,8 @@ ATLAS is designed as a modular, multimodal assistant that performs a wide range 
 - **Browser Automation**: Autonomous navigation and interaction with web apps (form filling, data lookup, scraping, multi-step workflows) via Playwright-style agents.
 - **System & Application Control**: Launch apps, control media, adjust system volume, run scripts, and execute AutoHotkey macros for deep OS automation.
 - **Messaging & Communication**: Draft and send messages (WhatsApp, email via Google APIs), manage simple conversational flows for messaging bots.
+- **Productivity & Task Management**: Direct integration with Google Tasks for creating, moving, and completing tasks on the fly.
+- **Media & Entertainment**: Native YouTube search, playback, and summarization, alongside real-time Spotify control.
 - **Memory & Contextual Recall**: Store and retrieve past interactions, user preferences, and important facts using Chroma vector memory for personalized responses.
 - **Multimodal Perception**: Screen and camera analysis for visual descriptions, screenshot-based automation, and basic object/scene recognition.
 - **Developer & Productivity Help**: Code search, snippet generation, repo summaries, and context-aware assistance for debugging or task automation.
@@ -62,9 +65,9 @@ ATLAS is designed as a modular, multimodal assistant that performs a wide range 
 
 **Integrations & Data Sources**
 
-- Google APIs (Gmail, Calendar, Drive)
-- Spotify, Discord, WhatsApp (automation agents)
-- Browser profiles and Playwright automation
+- Google APIs (Gmail, Calendar, Drive, Tasks)
+- Media & Social: Spotify, YouTube, Discord, WhatsApp (automation agents)
+- Ecosystems: Browser profiles (Playwright + BrowserOS via MCP)
 - Local speech models (Whisper, ONNX), TTS engines (Kokoro ONNX), and hardware telemetry
 
 **Notes on Safety & Privacy**
@@ -145,8 +148,8 @@ This section maps core tasks and subsystems in ATLAS to the primary models and l
     - ONNX files in `models/` (e.g. `Atlas_20260504_050921.onnx`, `Hey_Atlas_20260204_070916.onnx`) and ORT artifacts in `bin/` (e.g. `libtashkeel_model.ort`) — used for local intent detection, wake/intention modeling, diacritization, or other task-specific inference where low-latency local execution is required.
 
 - **Other components (non-ML)**
-    - **Playwright / browser-use** — used for autonomous browser automation (not a learned model).
-    - **AutoHotkey** — used for deep OS-level automation and macros.
+    - **Playwright / browser-use & BrowserOS (MCP)** — used for autonomous browser automation and deep DOM evaluation.
+    - **AutoHotkey & Windows Win32 APIs** — used for deep OS-level automation, macro execution, and window management.
 
 If you want, I can expand this with exact file paths and which Python modules invoke each model (e.g., map `core/listener.py` → Whisper, `core/brain.py` → LLM routing). 
 

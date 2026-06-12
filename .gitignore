@@ -1,5 +1,9 @@
 # Dependencies
 node_modules/
+services/*/node_modules/
+
+# WhatsApp bridge session data
+services/wa-bridge/session_data/
 
 # Local development notes and assistant state
 Ideas/

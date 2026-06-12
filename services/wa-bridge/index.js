@@ -1,0 +1,249 @@
+const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
+const express = require('express');
+const http = require('http');
+const { WebSocketServer } = require('ws');
+const qrcode = require('qrcode');
+
+// ── Config ──
+const PORT = process.env.WA_BRIDGE_PORT || 8080;
+
+// ── Client Setup ──
+// headless: false = shared visible browser so ATLAS and user see the same UI
+const client = new Client({
+    authStrategy: new LocalAuth({ dataPath: './session_data' }),
+    puppeteer: {
+        headless: false,
+        args: [
+            '--window-size=1280,800',
+            '--window-position=0,0',
+            '--disable-dev-shm-usage',
+            '--no-sandbox',
+        ],
+        defaultViewport: null,
+    },
+});
+
+// ── State & Broadcast ──
+let sessionState = 'INITIALIZING';
+let lastQrDataUrl = null;
+const wsClients = new Set();
+
+function broadcast(data) {
+    const payload = JSON.stringify(data);
+    for (const ws of wsClients) {
+        if (ws.readyState === 1) {
+            try { ws.send(payload); } catch (_) {}
+        }
+    }
+}
+
+function serializeMsg(msg) {
+    return {
+        id: msg.id._serialized,
+        body: msg.body,
+        from: msg.from,
+        to: msg.to,
+        fromMe: msg.fromMe,
+        timestamp: msg.timestamp,
+        hasMedia: msg.hasMedia,
+        type: msg.type,
+        author: msg.author || null,
+    };
+}
+
+// ── whatsapp-web.js Events ──
+
+client.on('qr', async (qr) => {
+    sessionState = 'QR_REQUIRED';
+    try {
+        lastQrDataUrl = await qrcode.toDataURL(qr);
+    } catch (_) {
+        lastQrDataUrl = `data:text/plain,${qr}`;
+    }
+    broadcast({ type: 'qr', data: lastQrDataUrl });
+});
+
+client.on('authenticated', () => {
+    sessionState = 'AUTHENTICATING';
+    broadcast({ type: 'state', state: sessionState });
+});
+
+client.on('ready', () => {
+    sessionState = 'CONNECTED';
+    lastQrDataUrl = null;
+    broadcast({ type: 'state', state: sessionState });
+});
+
+client.on('disconnected', (reason) => {
+    sessionState = 'DISCONNECTED';
+    broadcast({ type: 'state', state: sessionState, reason });
+});
+
+client.on('message_create', (msg) => {
+    broadcast({ type: 'message_create', data: serializeMsg(msg) });
+});
+
+client.on('message', (msg) => {
+    if (!msg.fromMe) {
+        broadcast({ type: 'message_incoming', data: serializeMsg(msg) });
+    }
+});
+
+// ── Express REST API ──
+
+const app = express();
+app.use(express.json({ limit: '50mb' }));
+
+// Status
+app.get('/status', (_req, res) => {
+    res.json({ state: sessionState, qr: lastQrDataUrl });
+});
+
+// Contacts (for resolver cache)
+app.get('/contacts', async (_req, res) => {
+    try {
+        const contacts = await client.getContacts();
+        const mapped = contacts.map((c) => ({
+            id: c.id._serialized,
+            name: c.name || c.pushname || c.shortName || c.formattedName || c.id.user,
+            pushname: c.pushname,
+            shortName: c.shortName,
+            number: c.number || c.id.user,
+            isGroup: c.isGroup,
+            isUser: c.isUser,
+        }));
+        res.json(mapped);
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Send text (bypasses browser UI, uses protocol directly)
+app.post('/send-text', async (req, res) => {
+    try {
+        const { chatId, text } = req.body;
+        if (!chatId || !text) {
+            return res.status(400).json({ error: 'chatId and text required' });
+        }
+        const msg = await client.sendMessage(chatId, text);
+        res.json({ status: 'sent', messageId: msg.id._serialized });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Send media / voice note
+app.post('/send-media', async (req, res) => {
+    try {
+        const { chatId, base64Data, mimetype, filename, caption, ptt } = req.body;
+        if (!chatId || !base64Data || !mimetype) {
+            return res.status(400).json({ error: 'chatId, base64Data, mimetype required' });
+        }
+        const media = new MessageMedia(mimetype, base64Data, filename);
+        const opts = {};
+        if (caption) opts.caption = caption;
+        if (ptt) opts.sendAudioAsVoice = true;
+        const msg = await client.sendMessage(chatId, media, opts);
+        res.json({ status: 'sent', messageId: msg.id._serialized });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// ── Browser Control (Puppeteer Page) ──
+
+// Navigate to a specific chat via deep link
+app.post('/browser/navigate', async (req, res) => {
+    try {
+        const { phone } = req.body;
+        if (!phone) return res.status(400).json({ error: 'phone required' });
+        const url = `https://web.whatsapp.com/send?phone=${phone}&text&type=phone_number&app_absent=0`;
+        await client.pupPage.goto(url, { waitUntil: 'networkidle0' });
+        res.json({ status: 'navigated', url });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Type text into the composition box
+app.post('/browser/type', async (req, res) => {
+    try {
+        const { text } = req.body;
+        if (!text) return res.status(400).json({ error: 'text required' });
+        const result = await client.pupPage.evaluate((msgText) => {
+            const sel = 'div[contenteditable="true"][data-tab="1"], div[contenteditable="true"][data-tab="0"], div[contenteditable="true"]';
+            const input = document.querySelector(sel);
+            if (!input) return { success: false, error: 'Composition box not found' };
+            input.innerHTML = '';
+            const textNode = document.createTextNode(msgText);
+            input.appendChild(textNode);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            return { success: true };
+        }, text);
+        res.json(result);
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Press a key (Enter, Escape, etc.)
+app.post('/browser/press-key', async (req, res) => {
+    try {
+        const { key } = req.body;
+        if (!key) return res.status(400).json({ error: 'key required' });
+        await client.pupPage.keyboard.press(key);
+        res.json({ status: 'pressed', key });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Read the currently active chat from the DOM
+app.get('/browser/active-chat', async (_req, res) => {
+    try {
+        const result = await client.pupPage.evaluate(() => {
+            const privateHeader = document.querySelector('header [data-testid="conversation-info-header"] [title]');
+            if (privateHeader) return { type: 'name', value: privateHeader.getAttribute('title') || privateHeader.textContent };
+            const groupHeader = document.querySelector('header [data-testid="conversation-group-info-header"] [title]');
+            if (groupHeader) return { type: 'name', value: groupHeader.getAttribute('title') || groupHeader.textContent };
+            const match = window.location.search.match(/phone=(\d+)/);
+            if (match) return { type: 'phone', value: match[1] };
+            const activeList = document.querySelector('[data-testid="chat-list"] [aria-selected="true"] [title]');
+            if (activeList) return { type: 'name', value: activeList.getAttribute('title') || activeList.textContent };
+            return { type: 'none' };
+        });
+        res.json(result);
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Bring the browser window to front
+app.post('/browser/show', async (_req, res) => {
+    try {
+        await client.pupPage.bringToFront();
+        res.json({ status: 'shown' });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// ── WebSocket Server ──
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server });
+
+wss.on('connection', (ws) => {
+    wsClients.add(ws);
+    ws.send(JSON.stringify({ type: 'state', state: sessionState, qr: lastQrDataUrl }));
+    ws.on('close', () => wsClients.delete(ws));
+});
+
+// ── Start ──
+
+client.initialize();
+
+server.listen(PORT, () => {
+    console.log(`[ATLAS WA Bridge] Running on port ${PORT}`);
+});

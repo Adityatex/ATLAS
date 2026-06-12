@@ -4,6 +4,7 @@ import re
 import subprocess
 import threading
 import time
+import webbrowser
 from collections import namedtuple
 from datetime import datetime
 from pathlib import Path
@@ -200,6 +201,7 @@ class DesktopToolWrapper:
         else:
             self.config = config_path
 
+        self._core = None
         self.bridge = DesktopBridge()
         desktop_cfg = self.config.get("desktop", {})
 
@@ -214,6 +216,9 @@ class DesktopToolWrapper:
         self._log_path = LOG_DIR / "desktop_actions.jsonl"
 
         logger.info(f"DesktopToolWrapper initialized: {len(self._app_allowlist)} apps allowlisted")
+
+    def set_core(self, core):
+        self._core = core
 
     def run_command(self, text, confirmed=False, stop_event=None, data_override=None):
         intent = None
@@ -406,21 +411,68 @@ class DesktopToolWrapper:
         )
 
     def _route_whatsapp(self, text, data, confirmed):
-        from .whatsapp_agent import WhatsAppAgent
-        agent = WhatsAppAgent()
-        result = agent.run_command(text, confirmed=confirmed, data_override=data)
-        self._log_action("whatsapp", result.action, data, result.ok)
+        action = data.get("action", "send")
+        recipient = data.get("recipient", "")
+        message = data.get("message", "")
+
+        if action == "open":
+            webbrowser.open("https://web.whatsapp.com")
+            self._log_action("whatsapp", "open", data, True)
+            return _make_result(
+                ok=True, action="open", app="whatsapp",
+                user_message="Opening WhatsApp Web in your browser.",
+            )
+
+        if not recipient:
+            return _make_result(
+                ok=False, action="send", app="whatsapp",
+                user_message="I couldn't find a contact to send to.",
+            )
+
+        if not message:
+            return _make_result(
+                ok=True, action="whatsapp_send", app="whatsapp",
+                data={"recipient": recipient, "message": ""},
+                requires_input=True,
+                input_prompt="What message would you like to send?",
+                user_message="What should I send?",
+            )
+
+        if not confirmed:
+            confirm_msg = f"Send '{message[:80]}' to {recipient}?"
+            return _make_result(
+                ok=True, action="whatsapp_send", app="whatsapp",
+                data={"recipient": recipient, "message": message},
+                requires_confirmation=True,
+                confirmation_prompt=confirm_msg,
+                user_message=confirm_msg,
+                target=recipient,
+            )
+
+        if self._core and hasattr(self._core, "whatsapp") and self._core.whatsapp.is_initialized:
+            wa = self._core.whatsapp
+            result = wa.send_message_to_contact(recipient, message)
+            if result.get("status") == "sent":
+                target_name = result.get("contact_name", recipient)
+                res = _make_result(
+                    ok=True, action="send", app="whatsapp",
+                    data={"recipient": recipient, "message": message},
+                    user_message=f"Message sent to {recipient}.",
+                    target=recipient,
+                )
+                self._log_action("whatsapp", "send", {"recipient": recipient, "message": message[:60]}, True)
+                return res
+            else:
+                resolve_status = result.get("status", "unknown")
+                return _make_result(
+                    ok=False, action="send", app="whatsapp",
+                    user_message=f"Could not send message: {resolve_status}.",
+                )
+
+        self._log_action("whatsapp", "send", {"recipient": recipient, "message": message[:60]}, False)
         return _make_result(
-            ok=result.ok,
-            action=result.action,
-            app="whatsapp",
-            data=result.data,
-            target=result.data.get("recipient", ""),
-            requires_input=result.requires_input,
-            requires_confirmation=result.requires_confirmation,
-            input_prompt=result.input_prompt,
-            confirmation_prompt=result.confirmation_prompt,
-            user_message=result.user_message,
+            ok=False, action="send", app="whatsapp",
+            user_message="WhatsApp agent is not initialized. Please make sure WhatsApp is connected.",
         )
 
     def _route_filesystem(self, action, data, confirmed):

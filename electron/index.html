@@ -297,28 +297,26 @@
                         <footer class="weather-footer">New Delhi, India</footer>
                     </section>
 
-                    <!-- Phone Status -->
-                    <section class="hud-module phone-module">
+                    <!-- WhatsApp Status -->
+                    <section class="hud-module wa-module">
                         <header class="module-header">
-                            <span class="title">DEVICE LINK</span>
-                            <span class="live-tag phone-status-dot" id="phone-status-dot">○ WAITING</span>
+                            <span class="title">WHATSAPP</span>
+                            <span class="live-tag" id="wa-status-dot">○ DISCONNECTED</span>
                         </header>
-                        <div class="phone-grid">
-                            <div class="phone-battery">
-                                <div class="gauge-ring phone-bat-ring" id="phone-battery-gauge" style="--value: 0">
-                                    <svg viewBox="0 0 100 100">
-                                        <circle cx="50" cy="50" r="40" class="bg"/>
-                                        <circle cx="50" cy="50" r="40" class="val"/>
-                                    </svg>
-                                    <span class="percent" id="phone-bat-text">--%</span>
-                                </div>
-                                <span class="label"><i data-lucide="smartphone"></i></span>
+                        <div class="wa-body">
+                            <div class="wa-row">
+                                <span class="wa-label"><i data-lucide="message-circle"></i> CHAT</span>
+                                <span class="wa-value" id="wa-active-chat">—</span>
                             </div>
-                            <div class="phone-notifications">
-                                <div class="notif-header">LATEST ALERT</div>
-                                <div class="notif-content" id="phone-notif-ticker">
-                                    <span class="n-app" id="phone-notif-app">System</span>
-                                    <span class="n-text" id="phone-notif-text">Waiting for device link...</span>
+                            <div class="wa-row">
+                                <span class="wa-label"><i data-lucide="bell"></i> UNREAD</span>
+                                <span class="wa-value" id="wa-unread">0</span>
+                            </div>
+                            <div class="wa-message-preview">
+                                <div class="notif-header">LAST MESSAGE</div>
+                                <div class="wa-preview-content">
+                                    <span class="wa-contact" id="wa-last-contact"></span>
+                                    <span class="wa-text" id="wa-last-message">No messages yet.</span>
                                 </div>
                             </div>
                         </div>

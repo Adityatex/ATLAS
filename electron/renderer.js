@@ -285,31 +285,25 @@ function renderSpotify(nextState) {
 }
 
 function renderPhone(nextState) {
-  const phone = nextState.phone || {};
-  
-  // Status indicator
-  const dot = $('phone-status-dot');
+  // Legacy — kept for backward compat, now a no-op.
+  // Phone info migrated to renderWhatsApp.
+}
+
+function renderWhatsApp(nextState) {
+  const wa = nextState.whatsapp || {};
+  const dot = $('wa-status-dot');
   if (dot) {
-      // Determine if linked based on last_ping within 60s
-      const now = Date.now() / 1000;
-      const isLinked = (now - (phone.last_ping || 0)) < 60;
-      dot.className = `live-tag phone-status-dot ${isLinked ? 'linked' : ''}`;
-      dot.textContent = isLinked ? '● LINKED' : '○ WAITING';
+    const status = wa.status || 'disconnected';
+    const isConnected = status === 'connected';
+    const isQR = status === 'qr';
+    dot.className = `live-tag ${isConnected ? 'linked' : ''}`;
+    dot.textContent = isConnected ? '● CONNECTED' : isQR ? '● SCAN QR' : '○ DISCONNECTED';
   }
-  
-  // Battery
-  const batLevel = phone.battery;
-  if (batLevel !== null && batLevel !== undefined) {
-      updateGauge('phone-battery-gauge', batLevel);
-      setText('phone-bat-text', `${batLevel}%`);
-  }
-  
-  // Notification
-  const notif = phone.last_notification;
-  if (notif) {
-      setText('phone-notif-app', notif.app || 'Unknown');
-      setText('phone-notif-text', `${notif.title ? notif.title + ': ' : ''}${notif.text || ''}`);
-  }
+
+  setText('wa-active-chat', wa.active_chat || '—');
+  setText('wa-unread', String(wa.unread ?? 0));
+  setText('wa-last-contact', wa.last_contact || '');
+  setText('wa-last-message', wa.last_message || 'No messages yet.');
 }
 
 function renderEmailSession(nextState) {
@@ -363,6 +357,7 @@ function renderState(nextState = {}) {
   renderGreeting(nextState);
   renderSpotify(nextState);
   renderPhone(nextState);
+  renderWhatsApp(nextState);
   renderEmailSession(nextState);
   formatClock();
 }

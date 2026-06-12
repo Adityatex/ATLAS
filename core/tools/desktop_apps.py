@@ -203,25 +203,13 @@ def _parse_spotify(text):
 
 def _parse_whatsapp(text):
     lower = text.lower()
-    if "whatsapp" not in lower and "send" not in lower:
+    wa_keywords = {"whatsapp", "send", "message", "text", "reply", "whatsapp'd", "wa"}
+    if not any(kw in lower for kw in wa_keywords):
         return None
 
+    # Pattern 1: send a message/text to <recipient> saying/that <message>
     m = re.search(
-        r"(?:send|message)\s+(?:\'|\"|)(.+?)(?:\'|\"|)\s+to\s+(.+?)(?:\s+saying|\s+that|\s*)$",
-        text,
-        re.IGNORECASE,
-    )
-    if m:
-        message = m.group(1).strip()
-        recipient = m.group(2).strip()
-        return DesktopAppIntent(
-            "whatsapp", "send",
-            {"recipient": recipient, "message": message},
-            text,
-        )
-
-    m = re.search(
-        r"(?:send|message)\s+(.+?)\s+(?:saying|that)\s+(.+?)\s*$",
+        r"(?:send|message|text|reply|whatsapp)\s+(?:a\s+)?(?:whatsapp\s+)?(?:message|text|msg)\s+to\s+(.+?)\s+(?:saying|that)\s+(.+?)\s*$",
         text,
         re.IGNORECASE,
     )
@@ -234,8 +222,25 @@ def _parse_whatsapp(text):
             text,
         )
 
+    # Pattern 2: send/message/text/reply/whatsapp <recipient> saying/that <message>
+    # (direct form, no "a message to" intermediary)
     m = re.search(
-        r"(?:send|message)\s+(?:a\s+)?(?:whatsapp\s+)?(?:message|text)\s+to\s+(.+?)(?:\s+saying|\s+that|\s+the\s+message|\s*)$",
+        r"(?:send|message|text|reply|whatsapp)\s+(.+?)\s+(?:saying|that)\s+(.+?)\s*$",
+        text,
+        re.IGNORECASE,
+    )
+    if m:
+        recipient = m.group(1).strip()
+        message = m.group(2).strip()
+        return DesktopAppIntent(
+            "whatsapp", "send",
+            {"recipient": recipient, "message": message},
+            text,
+        )
+
+    # Pattern 3: send/message a whatsapp message/text to <recipient> (no message body)
+    m = re.search(
+        r"(?:send|message)\s+(?:a\s+)?(?:whatsapp\s+)?(?:message|text)\s+to\s+(.+?)$",
         text,
         re.IGNORECASE,
     )
@@ -247,9 +252,26 @@ def _parse_whatsapp(text):
             text,
         )
 
-    if re.search(r"\bopen\s+whatsapp\b", lower):
+    # Pattern 4: send <quoted message> to <recipient> (requires actual quotes)
+    m = re.search(
+        r"(?:send|message|text)\s+(?:\"(.+?)\"|'(.+?)')\s+to\s+(.+?)$",
+        text,
+        re.IGNORECASE,
+    )
+    if m:
+        message = m.group(1) or m.group(2)
+        recipient = m.group(3).strip()
+        return DesktopAppIntent(
+            "whatsapp", "send",
+            {"recipient": recipient, "message": message},
+            text,
+        )
+
+    # Pattern 5: open/show/launch whatsapp
+    if re.search(r"\b(?:open|show|launch)\s+whatsapp\b", lower):
         return DesktopAppIntent("whatsapp", "open", {}, text)
 
+    # Pattern 6: send <short> to <recipient> (fallback)
     m = re.search(r"\bsend\s+(.+?)\s+to\s+(.+?)$", text, re.IGNORECASE)
     if m:
         return DesktopAppIntent(
