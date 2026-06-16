@@ -176,6 +176,129 @@ app.post('/send-media', async (req, res) => {
     }
 });
 
+// Debug: list all chats with unread count and archived status
+app.get('/debug-chats', async (req, res) => {
+    if (sessionState !== 'CONNECTED') {
+        return res.status(400).json({ error: 'WhatsApp client is not connected' });
+    }
+    try {
+        const chats = await client.getChats();
+        const info = chats
+            .filter(c => c.unreadCount > 0)
+            .map(c => ({
+                name: c.name || '(no name)',
+                id: c.id._serialized,
+                unreadCount: c.unreadCount,
+                archived: c.archived,
+                typeof_archived: typeof c.archived,
+                isGroup: c.isGroup
+            }))
+            .sort((a, b) => b.unreadCount - a.unreadCount);
+        res.json({ total: info.length, chats: info });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Debug: show message timestamps to verify 24h filter
+app.get('/debug-timestamps', async (req, res) => {
+    if (sessionState !== 'CONNECTED') {
+        return res.status(400).json({ error: 'WhatsApp client is not connected' });
+    }
+    try {
+        const chats = await client.getChats();
+        const unreadChats = chats.filter(c => c.unreadCount > 0 && c.archived !== true);
+        const cutoff = (Date.now() / 1000) - (24 * 3600);
+        const cutoffDate = new Date(cutoff * 1000).toISOString();
+        const now = new Date().toISOString();
+
+        let results = [];
+        for (const chat of unreadChats.slice(0, 3)) {  // first 3 chats for brevity
+            try {
+                const limit = Math.min(chat.unreadCount, 10);
+                const msgs = await Promise.race([
+                    chat.fetchMessages({ limit }),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 5000))
+                ]);
+                const chatMsgs = [];
+                for (const msg of msgs) {
+                    const ts = msg.timestamp;
+                    const tsDate = new Date(ts * 1000).toISOString();
+                    chatMsgs.push({
+                        id: msg.id ? msg.id.id || msg.id : null,
+                        timestamp: ts,
+                        timestamp_iso: tsDate,
+                        fromMe: msg.fromMe,
+                        body: (msg.body || '').slice(0, 40),
+                        within_24h: ts > cutoff,
+                        passed_filter: !msg.fromMe && ts > cutoff,
+                    });
+                }
+                results.push({
+                    chat: chat.name || '(no name)',
+                    unreadCount: chat.unreadCount,
+                    messages: chatMsgs,
+                });
+            } catch (e) {
+                results.push({ chat: chat.name || '(no name)', error: e.message });
+            }
+        }
+        res.json({ cutoff_timestamp: cutoff, cutoff_iso: cutoffDate, now_iso: now, chats: results });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Get unread messages from the last 24 hours
+app.get('/unread-messages', async (req, res) => {
+    if (sessionState !== 'CONNECTED') {
+        return res.status(400).json({ error: 'WhatsApp client is not connected' });
+    }
+    try {
+        const chats = await client.getChats();
+        const unreadChats = chats.filter(c => c.unreadCount > 0 && c.archived !== true);
+        const cutoff = (Date.now() / 1000) - (24 * 3600);
+        
+        let allUnread = [];
+        for (const chat of unreadChats) {
+            // Cheap pre-filter: if the latest message in the chat is older than 24h,
+            // all messages (including unread) are old — skip fetching entirely
+            if (chat.timestamp && chat.timestamp < cutoff) {
+                continue;
+            }
+
+            try {
+                const limit = Math.min(chat.unreadCount, 50);
+                
+                const msgs = await Promise.race([
+                    chat.fetchMessages({ limit }),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout fetching messages')), 5000))
+                ]);
+                
+                // For groups: use group name. For 1:1: use contact name (or number if unsaved).
+                const chatContactName = chat.name || "Unknown";
+                
+                for (const msg of msgs) {
+                    if (!msg.fromMe && msg.timestamp > cutoff) {
+                        const data = serializeMsg(msg);
+                        data.contactName = chatContactName;
+                        data.isGroup = chat.isGroup || false;
+                        allUnread.push(data);
+                    }
+                }
+            } catch (e) {
+                console.warn(`[WA Bridge] Failed to fetch messages for chat ${chat.id._serialized}: ${e.message}`);
+            }
+        }
+        
+        allUnread.sort((a, b) => a.timestamp - b.timestamp);
+        res.json(allUnread);
+    } catch (e) {
+        console.error('[WA Bridge] get unread messages error:', e);
+        res.status(500).json({ error: e.message });
+    }
+});
+
 // ── Browser Control (Puppeteer Page) ──
 
 // Navigate to a specific chat via deep link

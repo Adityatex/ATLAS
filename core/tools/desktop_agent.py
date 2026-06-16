@@ -430,6 +430,21 @@ class DesktopToolWrapper:
                 user_message="Opening WhatsApp Web in your browser.",
             )
 
+        if action == "check":
+            if self._core and hasattr(self._core, "whatsapp") and self._core.whatsapp.is_initialized:
+                silent = data.get("silent", False)
+                res_msg = self._core.whatsapp.check_unread_messages(silent=silent)
+                self._log_action("whatsapp", "check", data, True)
+                return _make_result(
+                    ok=True, action="check", app="whatsapp",
+                    user_message=res_msg,
+                )
+            self._log_action("whatsapp", "check", data, False)
+            return _make_result(
+                ok=False, action="check", app="whatsapp",
+                user_message="WhatsApp is not connected.",
+            )
+
         if not recipient:
             return _make_result(
                 ok=False, action="send", app="whatsapp",

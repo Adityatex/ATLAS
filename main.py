@@ -682,6 +682,11 @@ class AtlasCore:
             TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=payload)
             return True
 
+        if intent == Intent.WHATSAPP_CHECK.value:
+            payload = {"app": "whatsapp", "action": "check", **data}
+            TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=payload)
+            return True
+
         if intent in (Intent.DESKTOP_LAUNCH.value, Intent.DESKTOP_HOTKEY.value, Intent.DESKTOP_FILE.value, Intent.DESKTOP_WORKFLOW.value, Intent.DESKTOP_CONTROL.value):
             TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=data)
             return True

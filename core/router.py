@@ -42,6 +42,7 @@ class Intent(Enum):
     TASKS_DELETE = "tasks_delete"
     TASKS_MOVE = "tasks_move"
     WHATSAPP_SEND = "whatsapp_send"
+    WHATSAPP_CHECK = "whatsapp_check"
     SPOTIFY_PLAY = "spotify_play"
     SPOTIFY_LIKE = "spotify_like"
     SPOTIFY_CONTROL = "spotify_control"
@@ -110,6 +111,7 @@ LOCAL_TOOL_INTENTS = {
     Intent.TASKS_DELETE,
     Intent.TASKS_MOVE,
     Intent.WHATSAPP_SEND,
+    Intent.WHATSAPP_CHECK,
     Intent.SPOTIFY_PLAY,
     Intent.SPOTIFY_LIKE,
     Intent.SPOTIFY_CONTROL,
@@ -282,6 +284,7 @@ class OllamaToolRouter:
         elif domain == "communication":
             tools = [
                 "- whatsapp_send: WhatsApp message. data={\"action\":\"send\", \"recipient\": contact/person, \"message\": exact message body}\n",
+                "- whatsapp_check: check for unread WhatsApp messages or show notifications. data={\"silent\": optional bool (true if user explicitly asks to 'show' instead of read)}\n",
                 "- gmail_check: general inbox: list recent emails or check for unread. data={\"unread_only\": optional bool}\n",
                 "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n",
                 "- gmail_get_message: read a specific email from a sender. data={\"from\": sender name}\n",
@@ -301,6 +304,7 @@ class OllamaToolRouter:
                 "- tasks_move: move a task to another list. data={\"title\": string, \"target_list\": string, \"source_list\": optional string, \"due\": optional string}\n",
             ]
             rules = [
+                "- For 'check my messages', 'do I have any new messages', 'who texted me on whatsapp', or 'show me my recent WhatsApp notifications', use whatsapp_check. NEVER use gmail_check for WhatsApp.\n",
                 "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
                 "- For 'read email from X', use gmail_get_message with data={\"from\": person name}.\n",
                 "- For 'reply to that email', use gmail_reply with data={\"body\": reply text}.\n",
@@ -491,6 +495,7 @@ class GroqToolRouter(OllamaToolRouter):
         elif domain == "communication":
             tools = [
                 "- whatsapp_send: WhatsApp message. data={\"action\":\"send\", \"recipient\": contact/person, \"message\": exact message body}\n",
+                "- whatsapp_check: check for unread WhatsApp messages or show notifications. data={\"silent\": optional bool (true if user explicitly asks to 'show' instead of read)}\n",
                 "- gmail_check: general inbox: list recent emails or check for unread. data={\"unread_only\": optional bool}\n",
                 "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n",
                 "- gmail_get_message: read a specific email from a sender. data={\"from\": sender name}\n",
@@ -510,6 +515,7 @@ class GroqToolRouter(OllamaToolRouter):
                 "- tasks_move: move a task to another list. data={\"title\": string, \"target_list\": string, \"source_list\": optional string, \"due\": optional string}\n",
             ]
             rules = [
+                "- For 'check my messages', 'do I have any new messages', 'who texted me on whatsapp', or 'show me my recent WhatsApp notifications', use whatsapp_check. NEVER use gmail_check for WhatsApp.\n",
                 "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
                 "- For 'read email from X', use gmail_get_message with data={\"from\": person name}.\n",
                 "- For 'reply to that email', use gmail_reply with data={\"body\": reply text}.\n",
@@ -670,6 +676,19 @@ class IntentRouter:
 
     def _build_fast_rules(self):
         return [
+            KeywordRule(
+                "whatsapp_check",
+                [r"^\s*(?:check\s+(?:my\s+)?messages|do\s+i\s+have\s+(?:any\s+)?(?:new\s+)?messages|any\s+(?:whatsapp\s+)?messages|who\s+texted\s+me|did\s+anyone\s+message\s+me(?:\s+on\s+whatsapp)?)\s*[.!?]*$"],
+                Intent.WHATSAPP_CHECK,
+                tool="whatsapp_check"
+            ),
+            KeywordRule(
+                "whatsapp_show",
+                [r"^\s*(?:show\s+me\s+(?:my\s+)?(?:recent\s+)?(?:whatsapp\s+)?notifications)\s*[.!?]*$"],
+                Intent.WHATSAPP_CHECK,
+                tool="whatsapp_check",
+                data={"silent": True}
+            ),
             KeywordRule(
                 "stop",
                 [r"^\s*(?:stop|cancel|abort|quiet|shut\s*up|never\s*mind)\s*[.!?]*$"],

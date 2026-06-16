@@ -100,6 +100,13 @@ class WABridgeClient:
         logger.error(f"Unexpected contacts response: {data}")
         return []
 
+    async def get_unread_messages(self) -> list:
+        data = await self._request("GET", "/unread-messages")
+        if isinstance(data, list):
+            return data
+        logger.error(f"Unexpected unread messages response: {data}")
+        return []
+
     async def send_text(self, chat_id: str, text: str) -> dict:
         return await self._request("POST", "/send-text", json={"chatId": chat_id, "text": text})
 

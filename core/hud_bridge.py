@@ -54,6 +54,7 @@ class HudBridge:
             "unread": 0,
             "last_message": "",
             "last_contact": "",
+            "show_notifications": False,
         }
         self._system_state = {
             "cpu": 0.0,
@@ -116,7 +117,7 @@ class HudBridge:
                 self._browser_state["result"] = result
             self._browser_state["pip"] = pip
 
-    def set_wa_state(self, status="", active_chat="", unread=-1, last_message="", last_contact="", qr_code=""):
+    def set_wa_state(self, status="", active_chat="", unread=-1, last_message="", last_contact="", qr_code="", show_notifications=None):
         with self._lock:
             if status:
                 self._wa_state["status"] = status
@@ -131,6 +132,8 @@ class HudBridge:
                 self._wa_state["qr_code"] = qr_code
             elif status == "connected" or status == "disconnected":
                 self._wa_state["qr_code"] = ""
+            if show_notifications is not None:
+                self._wa_state["show_notifications"] = show_notifications
                 
     def show_qr(self, qr_data):
         self.set_wa_state(status="qr", qr_code=qr_data)

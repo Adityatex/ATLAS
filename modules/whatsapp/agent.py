@@ -1,4 +1,5 @@
 import asyncio
+import re
 import subprocess
 import threading
 import time
@@ -136,6 +137,35 @@ class WhatsAppAgent:
     def _start_bridge_process(self):
         if self._bridge_process and self._bridge_process.poll() is None:
             return
+
+        import psutil
+        try:
+            for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
+                try:
+                    name = proc.info['name']
+                    if name and 'node' in name.lower():
+                        cmdline = proc.info.get('cmdline', [])
+                        if cmdline and any(BRIDGE_SCRIPT.name in arg for arg in cmdline):
+                            logger.info(f"Killing dangling WA bridge process (PID {proc.info['pid']})")
+                            proc.kill()
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                    pass
+        except Exception as e:
+            logger.debug(f"Failed to scan for dangling node processes: {e}")
+
+        try:
+            for conn in psutil.net_connections():
+                if conn.laddr.port == self._port and conn.status == 'LISTEN':
+                    if conn.pid:
+                        try:
+                            p = psutil.Process(conn.pid)
+                            logger.info(f"Port {self._port} still in use by PID {conn.pid} ({p.name()}), killing it.")
+                            p.kill()
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+
         logger.info(f"Starting WA bridge: node {BRIDGE_SCRIPT}")
         self._bridge_process = subprocess.Popen(
             ["node", str(BRIDGE_SCRIPT)],
@@ -622,6 +652,73 @@ class WhatsAppAgent:
             )
         return drafted
 
+    def check_unread_messages(self, silent=False) -> str:
+        try:
+            bridge_msgs = self._sync(self.bridge.get_unread_messages(), timeout=60.0)
+        except Exception as e:
+            logger.error(f"Failed to fetch unread messages: {e}")
+            bridge_msgs = []
+
+        local_msgs = self._notifier.all()
+
+        cutoff = time.time() - (24 * 3600)
+        
+        seen_ids = set()
+        pending = []
+        for msg in bridge_msgs + local_msgs:
+            ts = msg.get("timestamp", 0)
+            if isinstance(ts, (int, float)) and ts < cutoff:
+                continue
+            msg_id = msg.get("id")
+            if msg_id and msg_id not in seen_ids:
+                seen_ids.add(msg_id)
+                pending.append(msg)
+            elif not msg_id:
+                pending.append(msg)
+
+        if not pending:
+            self._update_hud_state(show_notifications=True if silent else None, unread_override=0, last_message_override="")
+            return "" if silent else "No new messages."
+
+        from collections import OrderedDict
+        senders = OrderedDict()
+        for msg in pending:
+            is_group = msg.get("isGroup", False)
+            name = msg.get("contactName", msg.get("contact_name", "Unknown"))
+            # For 1:1 chats, try to resolve raw phone numbers to saved names
+            if not is_group and re.match(r"^\+?\d{7,15}$", name.replace(" ", "")):
+                resolved = self._resolver.resolve_by_number(name)
+                if resolved:
+                    name = resolved["matched_on"]
+            senders[name] = senders.get(name, 0) + 1
+
+        names = list(senders.keys())
+        count = len(pending)
+
+        if len(names) == 1:
+            sender_str = names[0]
+        elif len(names) == 2:
+            sender_str = f"{names[0]} and {names[1]}"
+        elif len(names) > 2:
+            sender_str = f"{', '.join(names[:-1])}, and {names[-1]}"
+        else:
+            sender_str = ""
+
+        text = f"You have {count} new message{'s' if count > 1 else ''} from {sender_str}."
+
+        last_msg = pending[-1]
+        last_body = last_msg.get("body", "")
+        last_name = last_msg.get("contactName", last_msg.get("contact_name", ""))
+
+        self._update_hud_state(
+            show_notifications=True if silent else None,
+            unread_override=count,
+            last_message_override=last_body,
+            last_contact_override=last_name
+        )
+
+        return "" if silent else text
+
     # ── HUD State Sync ──
 
     def _get_wa_status(self) -> str:
@@ -631,16 +728,28 @@ class WhatsAppAgent:
             return "connected"
         return "disconnected"
 
-    def _update_hud_state(self):
+    def _update_hud_state(self, show_notifications=None, unread_override=None, last_message_override=None, last_contact_override=None):
         if not self.hud:
             return
         try:
+            unread = self._notifier.pending_count if unread_override is None else unread_override
+            
+            last_msg = ""
+            last_contact = ""
+            if last_message_override is not None:
+                last_msg = last_message_override
+                last_contact = last_contact_override or ""
+            else:
+                last_msg = self.context.last_notification.get("body", "") if self.context.last_notification else ""
+                last_contact = self.context.last_notification.get("contact_name", "") if self.context.last_notification else ""
+
             self.hud.set_wa_state(
                 status=self._get_wa_status(),
                 active_chat=self.context.active_chat_name or "",
-                unread=self._notifier.pending_count,
-                last_message=self.context.last_notification.get("body", "") if self.context.last_notification else "",
-                last_contact=self.context.last_notification.get("contact_name", "") if self.context.last_notification else "",
+                unread=unread,
+                last_message=last_msg,
+                last_contact=last_contact,
+                show_notifications=show_notifications
             )
         except Exception as e:
             logger.debug(f"HUD WA state update failed: {e}")

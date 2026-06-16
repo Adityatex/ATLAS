@@ -45,6 +45,16 @@ class ContactResolver:
         logger.info(f"ContactResolver rebuilt: {len(self.contacts)} contacts, "
                     f"{len(self.name_index)} name variants")
 
+    def resolve_by_number(self, number: str) -> Optional[dict]:
+        clean = number.replace("@c.us", "").replace("@g.us", "").replace("@lid", "").replace("+", "").replace(" ", "")
+        for cid, c in self.contacts.items():
+            c_num = c.get("number", "").replace("+", "").replace(" ", "")
+            if c_num == clean or c_num.endswith(clean) or clean.endswith(c_num):
+                name = c.get("name") or c.get("pushname") or c.get("shortName") or ""
+                if name:
+                    return {"status": "found", "contact": c, "matched_on": name}
+        return None
+
     def resolve(self, query: str) -> dict:
         if not query or not self.name_index:
             return {"status": "none"}

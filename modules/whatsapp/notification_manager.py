@@ -55,6 +55,7 @@ class NotificationManager:
             "body": msg.get("body", ""),
             "timestamp": msg.get("timestamp", time.time()),
             "has_media": msg.get("hasMedia"),
+            "is_group": msg.get("isGroup", False),
             "received_at": time.time(),
         }
         self._queue.append(notification)

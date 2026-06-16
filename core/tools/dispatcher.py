@@ -84,7 +84,11 @@ class TaskDispatcher:
             elif tool_name in ("spotify_like", "spotify_unlike", "spotify_save_album", "spotify_remove_album"):
                 TaskDispatcher.execute_spotify_tool(core, tool_name, original_text, stop_event=stop_event)
 
-            elif tool_name.startswith(("desktop_control", "media_", "volume_control")):
+            elif tool_name.startswith(("desktop_control", "media_", "volume_control", "whatsapp_")):
+                if tool_name.startswith("whatsapp_"):
+                    data_override = data_override or {}
+                    data_override["app"] = "whatsapp"
+                    data_override["action"] = tool_name.replace("whatsapp_", "")
                 TaskDispatcher.process_desktop_task(core, original_text, stop_event=stop_event, data_override=data_override)
 
             else:
