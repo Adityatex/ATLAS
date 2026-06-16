@@ -97,6 +97,13 @@ class WhatsAppAgent:
             self._loop.close()
             self._loop = None
         if self._bridge_process:
+            try:
+                import urllib.request
+                req = urllib.request.Request(f"http://{self._host}:{self._port}/shutdown", method="POST")
+                urllib.request.urlopen(req, timeout=2)
+            except Exception as e:
+                logger.debug(f"WA bridge shutdown request failed: {e}")
+            
             self._bridge_process.terminate()
             try:
                 self._bridge_process.wait(timeout=5)
@@ -136,8 +143,28 @@ class WhatsAppAgent:
             env={"WA_BRIDGE_PORT": str(self._port), **__import__("os").environ},
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace"
         )
         logger.info(f"WA bridge PID: {self._bridge_process.pid}")
+        
+        def log_stream(stream, log_fn, prefix):
+            try:
+                for line in iter(stream.readline, ""):
+                    if not line:
+                        break
+                    log_fn(f"{prefix} {line.strip()}")
+            except Exception as ex:
+                logger.debug(f"Error reading bridge stream: {ex}")
+            finally:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+                    
+        threading.Thread(target=log_stream, args=(self._bridge_process.stdout, logger.info, "[WA Bridge]"), daemon=True).start()
+        threading.Thread(target=log_stream, args=(self._bridge_process.stderr, logger.error, "[WA Bridge ERR]"), daemon=True).start()
 
     def _wait_for_bridge(self) -> bool:
         start = time.time()
@@ -169,7 +196,8 @@ class WhatsAppAgent:
             logger.info("WhatsApp session already connected")
             self.context.state = WAState.IDLE
             self._initialized = True
-            self.refresh_contacts()
+            import threading
+            threading.Timer(5.0, self.refresh_contacts).start()
             self._update_hud_state()
             return True
 
@@ -191,7 +219,8 @@ class WhatsAppAgent:
                 self.hud.hide_qr()
             self.context.state = WAState.IDLE
             self._initialized = True
-            self.refresh_contacts()
+            import threading
+            threading.Timer(5.0, self.refresh_contacts).start()
             logger.info("WhatsApp session established via QR")
             return True
 
@@ -220,7 +249,7 @@ class WhatsAppAgent:
         if not force and self._contact_cache and (now - self._contact_cache_time) < 300:
             return self._contact_cache
         try:
-            self._contact_cache = self._sync(self.bridge.get_contacts(), timeout=30.0)
+            self._contact_cache = self._sync(self.bridge.get_contacts(), timeout=60.0)
             self._contact_cache_time = now
             self._resolver.rebuild(self._contact_cache)
             logger.info(f"Refreshed {len(self._contact_cache)} contacts")
@@ -250,6 +279,8 @@ class WhatsAppAgent:
             await self._handle_message_create(data.get("data", {}))
         elif event_type == "state":
             await self._handle_state_change(data.get("state"), data.get("reason"))
+        elif event_type == "qr":
+            await self._handle_qr_event(data.get("data"))
 
     async def _handle_incoming_message(self, msg: dict):
         self._notifier.handle_incoming(msg)
@@ -268,7 +299,15 @@ class WhatsAppAgent:
         elif state == "CONNECTED" and not self._initialized:
             self._initialized = True
             self.context.state = WAState.IDLE
+            import threading
+            threading.Timer(10.0, self.refresh_contacts).start()
         self._update_hud_state()
+
+    async def _handle_qr_event(self, qr_data: str):
+        if qr_data:
+            self.context.state = WAState.QR_DISPLAYED
+            if self.hud and hasattr(self.hud, "show_qr"):
+                self.hud.show_qr(qr_data)
 
     # ── Send Actions (thread-safe) ──
 
@@ -327,7 +366,82 @@ class WhatsAppAgent:
         return None
 
     def browser_show(self):
-        self._sync(self.bridge.browser_show())
+        try:
+            self._sync(self.bridge.browser_show())
+            
+            # Fetch browser PID from the bridge for precise matching
+            browser_pid = None
+            try:
+                res = self._sync(self.bridge.get_browser_pid(), timeout=5.0)
+                browser_pid = res.get("pid")
+                logger.info(f"Retrieved WhatsApp browser PID: {browser_pid}")
+            except Exception as e:
+                logger.warning(f"Could not retrieve browser PID: {e}")
+            
+            import ctypes
+            from ctypes import wintypes
+            import psutil
+            user32 = ctypes.windll.user32
+            
+            hwnds = []
+            def enum_callback(hwnd, lParam):
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                
+                w_pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(w_pid))
+                pid_val = w_pid.value
+                
+                matched = False
+                if browser_pid is not None:
+                    try:
+                        proc = psutil.Process(pid_val)
+                        curr = proc
+                        while curr is not None:
+                            if curr.pid == browser_pid:
+                                hwnds.append(hwnd)
+                                matched = True
+                                logger.info(f"Matched WhatsApp window (hwnd={hwnd}) via browser PID {browser_pid} hierarchy")
+                                break
+                            curr = curr.parent()
+                    except Exception:
+                        pass
+                
+                if not matched:
+                    length = user32.GetWindowTextLengthW(hwnd) + 1
+                    if length > 1:
+                        buf = ctypes.create_unicode_buffer(length)
+                        user32.GetWindowTextW(hwnd, buf, length)
+                        wt = buf.value.lower()
+                        if "whatsapp" in wt:
+                            try:
+                                proc = psutil.Process(pid_val)
+                                if proc.name().lower() in ("chrome.exe", "chromium.exe"):
+                                    hwnds.append(hwnd)
+                                    logger.info(f"Matched WhatsApp window (hwnd={hwnd}) via fallback title/name check ('{wt}')")
+                            except Exception:
+                                pass
+                return True
+                
+            EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            user32.EnumWindows(EnumWindowsProc(enum_callback), 0)
+            
+            if not hwnds:
+                logger.warning("No WhatsApp window found to show")
+                return False
+                
+            logger.info(f"Showing {len(hwnds)} WhatsApp window(s)")
+            for hwnd in hwnds:
+                user32.keybd_event(0x12, 0, 0, 0) # ALT down
+                user32.keybd_event(0x12, 0, 2, 0) # ALT up
+                user32.ShowWindow(hwnd, 9) # SW_RESTORE
+                user32.ShowWindow(hwnd, 5) # SW_SHOW
+                user32.SetForegroundWindow(hwnd)
+                
+            return True
+        except Exception as e:
+            logger.error(f"Failed to show WhatsApp browser: {e}")
+            return False
 
     # ── Active Chat Polling ──
 

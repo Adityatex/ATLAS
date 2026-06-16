@@ -658,7 +658,18 @@ class GmailAgent:
                 creds = Credentials.from_authorized_user_file(str(token_path), ["https://www.googleapis.com/auth/gmail.modify"])
             if not creds or not creds.valid:
                 if creds and creds.expired and creds.refresh_token:
-                    creds.refresh(Request())
+                    try:
+                        creds.refresh(Request())
+                    except Exception as e:
+                        logger.warning(f"Token refresh failed ({e}), re-authenticating...")
+                        if token_path.exists():
+                            token_path.unlink()
+                        if creds_path.exists():
+                            flow = InstalledAppFlow.from_client_secrets_file(str(creds_path), ["https://www.googleapis.com/auth/gmail.modify"])
+                            creds = flow.run_local_server(port=0)
+                        else:
+                            logger.warning("Gmail credentials not found")
+                            return None
                 elif creds_path.exists():
                     flow = InstalledAppFlow.from_client_secrets_file(str(creds_path), ["https://www.googleapis.com/auth/gmail.modify"])
                     creds = flow.run_local_server(port=0)

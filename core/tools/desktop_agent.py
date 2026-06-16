@@ -416,6 +416,13 @@ class DesktopToolWrapper:
         message = data.get("message", "")
 
         if action == "open":
+            if self._core and hasattr(self._core, "whatsapp") and self._core.whatsapp.is_initialized:
+                self._core.whatsapp.browser_show()
+                self._log_action("whatsapp", "open", data, True)
+                return _make_result(
+                    ok=True, action="open", app="whatsapp",
+                    user_message="Opening WhatsApp.",
+                )
             webbrowser.open("https://web.whatsapp.com")
             self._log_action("whatsapp", "open", data, True)
             return _make_result(

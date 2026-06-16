@@ -6,6 +6,8 @@ import threading
 import time
 from pathlib import Path
 
+import psutil
+
 
 ROOT = Path(__file__).resolve().parent
 
@@ -55,18 +57,19 @@ def ensure_ollama_server(models_path):
     
     # Start Ollama server in background
     print("🌩️ Starting Ollama server...")
-    subprocess.Popen(
+    proc = subprocess.Popen(
         ["ollama", "serve"],
         env=os.environ,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     time.sleep(2) # Give it a moment to start
+    return proc
 
 def main() -> int:
     ROOT = Path(__file__).resolve().parent
     models_path = str(ROOT / "models" / "ollama")
-    ensure_ollama_server(models_path)
+    ollama_proc = ensure_ollama_server(models_path)
 
     backend_env = os.environ.copy()
     backend_env["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
@@ -110,25 +113,55 @@ def main() -> int:
     except KeyboardInterrupt:
         exit_code = 130
     finally:
-        if backend.poll() is None:
-            if os.name == "nt":
-                backend.terminate()
-            else:
-                backend.send_signal(signal.SIGTERM)
+        def kill_tree(pid):
             try:
-                backend.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                backend.kill()
+                parent = psutil.Process(pid)
+                children = parent.children(recursive=True)
+                # Terminate children gracefully first
+                for child in children:
+                    try:
+                        child.terminate()
+                    except psutil.NoSuchProcess:
+                        pass
+                
+                _, alive = psutil.wait_procs(children, timeout=3)
+                
+                # Force kill remaining
+                for child in alive:
+                    try:
+                        child.kill()
+                    except psutil.NoSuchProcess:
+                        pass
+                
+                # Kill parent
+                try:
+                    parent.terminate()
+                    parent.wait(timeout=3)
+                except (psutil.NoSuchProcess, psutil.TimeoutExpired):
+                    try:
+                        parent.kill()
+                    except psutil.NoSuchProcess:
+                        pass
+            except psutil.NoSuchProcess:
+                pass
+
+        if backend.poll() is None:
+            try:
+                kill_tree(backend.pid)
+            except KeyboardInterrupt:
+                pass
 
         if electron.poll() is None:
-            if os.name == "nt":
-                electron.terminate()
-            else:
-                electron.send_signal(signal.SIGTERM)
             try:
-                electron.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                electron.kill()
+                kill_tree(electron.pid)
+            except KeyboardInterrupt:
+                pass
+            
+        if ollama_proc and ollama_proc.poll() is None:
+            try:
+                kill_tree(ollama_proc.pid)
+            except KeyboardInterrupt:
+                pass
 
         electron_output.join(timeout=2)
 

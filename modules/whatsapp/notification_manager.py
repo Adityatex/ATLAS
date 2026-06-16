@@ -76,7 +76,10 @@ class NotificationManager:
         logger.info(f"WA notif queued: from={contact_name} body={msg.get('body', '')[:60]}")
 
     def _resolve_contact_name(self, msg: dict) -> str:
-        from_number = msg.get("from", "").replace("@c.us", "").replace("@g.us", "")
+        if msg.get("contactName"):
+            return msg["contactName"]
+            
+        from_number = msg.get("from", "").replace("@c.us", "").replace("@g.us", "").replace("@lid", "")
         name_fields = ["name", "pushname", "shortName", "number"]
         if self._agent.get_cached_contacts():
             for c in self._agent.get_cached_contacts():

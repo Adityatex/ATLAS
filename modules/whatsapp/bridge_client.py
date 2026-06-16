@@ -126,3 +126,6 @@ class WABridgeClient:
 
     async def browser_show(self) -> dict:
         return await self._request("POST", "/browser/show")
+
+    async def get_browser_pid(self) -> dict:
+        return await self._request("GET", "/browser/pid")

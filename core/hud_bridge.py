@@ -116,7 +116,7 @@ class HudBridge:
                 self._browser_state["result"] = result
             self._browser_state["pip"] = pip
 
-    def set_wa_state(self, status="", active_chat="", unread=-1, last_message="", last_contact=""):
+    def set_wa_state(self, status="", active_chat="", unread=-1, last_message="", last_contact="", qr_code=""):
         with self._lock:
             if status:
                 self._wa_state["status"] = status
@@ -127,6 +127,13 @@ class HudBridge:
                 self._wa_state["last_message"] = last_message
             if last_contact:
                 self._wa_state["last_contact"] = last_contact
+            if qr_code:
+                self._wa_state["qr_code"] = qr_code
+            elif status == "connected" or status == "disconnected":
+                self._wa_state["qr_code"] = ""
+                
+    def show_qr(self, qr_data):
+        self.set_wa_state(status="qr", qr_code=qr_data)
 
     def set_pending_action(self, command="", category="", title="", preview="", target=""):
         with self._lock:

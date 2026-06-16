@@ -166,6 +166,11 @@ class AtlasCore:
         self.browser_service.stop()
         self.desktop.stop_background_services()
         self.whatsapp.stop()
+        if keyboard is not None:
+            try:
+                keyboard.unhook_all()
+            except Exception as e:
+                logger.debug(f"Failed to unhook keyboard: {e}")
         os._exit(0)
 
     def start_youtube_playback(self):
@@ -842,7 +847,7 @@ class AtlasCore:
         self.speaker.speak_async(phrase)
 
     def _naturalize(self, text):
-        if not text or text.endswith("?") or len(text) < 5:
+        if not text or text.endswith("?") or len(text) < 30:
             return text
         try:
             return self.brain.naturalize(text)

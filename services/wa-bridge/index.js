@@ -83,9 +83,21 @@ client.on('message_create', (msg) => {
     broadcast({ type: 'message_create', data: serializeMsg(msg) });
 });
 
-client.on('message', (msg) => {
+client.on('message', async (msg) => {
     if (!msg.fromMe) {
-        broadcast({ type: 'message_incoming', data: serializeMsg(msg) });
+        let contactName = null;
+        try {
+            const contact = await msg.getContact();
+            contactName = contact.name || contact.pushname || contact.shortName || contact.number;
+        } catch (e) {
+            console.warn('[WA Bridge] Could not fetch contact for message:', e.message);
+        }
+        
+        const data = serializeMsg(msg);
+        if (contactName) {
+            data.contactName = contactName;
+        }
+        broadcast({ type: 'message_incoming', data });
     }
 });
 
@@ -99,23 +111,37 @@ app.get('/status', (_req, res) => {
     res.json({ state: sessionState, qr: lastQrDataUrl });
 });
 
-// Contacts (for resolver cache)
+// Contacts (for resolver cache) with retry logic
 app.get('/contacts', async (_req, res) => {
-    try {
-        const contacts = await client.getContacts();
-        const mapped = contacts.map((c) => ({
-            id: c.id._serialized,
-            name: c.name || c.pushname || c.shortName || c.formattedName || c.id.user,
-            pushname: c.pushname,
-            shortName: c.shortName,
-            number: c.number || c.id.user,
-            isGroup: c.isGroup,
-            isUser: c.isUser,
-        }));
-        res.json(mapped);
-    } catch (e) {
-        res.status(500).json({ error: e.message });
+    if (sessionState !== 'CONNECTED') {
+        return res.status(400).json({ error: 'WhatsApp client is not connected' });
     }
+    
+    let retries = 5;
+    let lastError = null;
+    while (retries > 0) {
+        try {
+            const contacts = await client.getContacts();
+            const mapped = contacts.map((c) => ({
+                id: c.id._serialized,
+                name: c.name || c.pushname || c.shortName || c.formattedName || c.id.user,
+                pushname: c.pushname,
+                shortName: c.shortName,
+                number: c.number || c.id.user,
+                isGroup: c.isGroup,
+                isUser: c.isUser,
+            }));
+            return res.json(mapped);
+        } catch (e) {
+            lastError = e;
+            console.warn(`[WA Bridge] getContacts failed: ${e.message}. Retrying in 2s... (${retries} retries left)`);
+            retries--;
+            if (retries > 0) {
+                await new Promise((resolve) => setTimeout(resolve, 2000));
+            }
+        }
+    }
+    res.status(500).json({ error: lastError ? lastError.message : 'Unknown error' });
 });
 
 // Send text (bypasses browser UI, uses protocol directly)
@@ -229,6 +255,31 @@ app.post('/browser/show', async (_req, res) => {
     }
 });
 
+// Get browser pid
+app.get('/browser/pid', (req, res) => {
+    try {
+        if (client.pupBrowser) {
+            const proc = client.pupBrowser.process();
+            if (proc) {
+                return res.json({ pid: proc.pid });
+            }
+        }
+        res.status(404).json({ error: 'Browser process not available' });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Shut down the bridge gracefully
+app.post('/shutdown', async (_req, res) => {
+    try {
+        res.json({ status: 'shutting down' });
+        await shutdown();
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
 // ── WebSocket Server ──
 
 const server = http.createServer(app);
@@ -247,3 +298,19 @@ client.initialize();
 server.listen(PORT, () => {
     console.log(`[ATLAS WA Bridge] Running on port ${PORT}`);
 });
+
+// ── Graceful Shutdown ──
+async function shutdown() {
+    console.log('[ATLAS WA Bridge] Shutting down. Closing browser...');
+    try {
+        if (client) {
+            await client.destroy();
+        }
+    } catch (e) {
+        console.error('Error during shutdown:', e);
+    }
+    process.exit(0);
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
