@@ -3,27 +3,96 @@ const express = require('express');
 const http = require('http');
 const { WebSocketServer } = require('ws');
 const qrcode = require('qrcode');
+const fs = require('fs');
+const path = require('path');
 
 // ── Config ──
 const PORT = process.env.WA_BRIDGE_PORT || 8080;
+const INVISIBLE = process.env.WA_INVISIBLE !== 'false'; // default: start off-screen
+const CHROME_PATH = process.env.CHROME_PATH || '';
 
 // ── Client Setup ──
-// headless: false = shared visible browser so ATLAS and user see the same UI
+// headless: false so we can manage the window via Win32.
+// When INVISIBLE is true, window starts off-screen at -3000,0.
+// WM_CLOSE is intercepted in Python via window subclassing → hides instead of closes.
+// ── Reset Chrome Crash Exit Status ──
+function resetExitType() {
+    try {
+        const prefPath = path.join(__dirname, 'session_data', 'session', 'Default', 'Preferences');
+        if (fs.existsSync(prefPath)) {
+            const data = fs.readFileSync(prefPath, 'utf8');
+            const prefs = JSON.parse(data);
+            let modified = false;
+            if (prefs.profile && prefs.profile.exit_type && prefs.profile.exit_type !== 'Normal') {
+                console.log(`[WA Bridge] Resetting exit_type from "${prefs.profile.exit_type}" to "Normal" in Preferences`);
+                prefs.profile.exit_type = 'Normal';
+                modified = true;
+            }
+            if (prefs.profile && prefs.profile.exit_status && prefs.profile.exit_status !== 'Normal') {
+                prefs.profile.exit_status = 'Normal';
+                modified = true;
+            }
+            if (!prefs.session) {
+                prefs.session = {};
+            }
+            if (prefs.session.restore_on_startup !== 4) {
+                console.log(`[WA Bridge] Setting restore_on_startup to 4 (was ${prefs.session.restore_on_startup})`);
+                prefs.session.restore_on_startup = 4;
+                modified = true;
+            }
+            if (modified) {
+                fs.writeFileSync(prefPath, JSON.stringify(prefs), 'utf8');
+            }
+        }
+        
+        const localStatePath = path.join(__dirname, 'session_data', 'session', 'Local State');
+        if (fs.existsSync(localStatePath)) {
+            const data = fs.readFileSync(localStatePath, 'utf8');
+            const state = JSON.parse(data);
+            let modified = false;
+            if (state.user_experience_metrics && state.user_experience_metrics.stability) {
+                if (state.user_experience_metrics.stability.exited_cleanly === false) {
+                    console.log('[WA Bridge] Resetting exited_cleanly to true in Local State');
+                    state.user_experience_metrics.stability.exited_cleanly = true;
+                    modified = true;
+                }
+            }
+            if (modified) {
+                fs.writeFileSync(localStatePath, JSON.stringify(state), 'utf8');
+            }
+        }
+    } catch (e) {
+        console.warn('[WA Bridge] Failed to reset exit_type:', e.message);
+    }
+}
+resetExitType();
+
+const chromeArgs = [
+    '--window-size=1280,800',
+    INVISIBLE ? '--window-position=-3000,0' : '--window-position=0,0',
+    '--disable-dev-shm-usage',
+    '--no-sandbox',
+    '--disable-session-crashed-bubble',
+    '--hide-crash-restore-bubble',
+    '--disable-infobars',
+];
+
+const launchOptions = {
+    headless: false,
+    args: chromeArgs,
+    defaultViewport: null,
+};
+if (CHROME_PATH) {
+    launchOptions.executablePath = CHROME_PATH;
+}
+
 const client = new Client({
     authStrategy: new LocalAuth({ dataPath: './session_data' }),
-    puppeteer: {
-        headless: false,
-        args: [
-            '--window-size=1280,800',
-            '--window-position=0,0',
-            '--disable-dev-shm-usage',
-            '--no-sandbox',
-        ],
-        defaultViewport: null,
-    },
+    puppeteer: launchOptions,
 });
 
 // ── State & Broadcast ──
+const bridgeStartTime = Math.floor(Date.now() / 1000);
 let sessionState = 'INITIALIZING';
 let lastQrDataUrl = null;
 const wsClients = new Set();
@@ -34,6 +103,21 @@ function broadcast(data) {
         if (ws.readyState === 1) {
             try { ws.send(payload); } catch (_) {}
         }
+    }
+}
+
+async function cleanUpTabs() {
+    try {
+        if (!client || !client.pupBrowser || !client.pupPage) return;
+        const pages = await client.pupBrowser.pages();
+        for (const page of pages) {
+            if (page !== client.pupPage) {
+                console.log('[WA Bridge] Closing extra browser tab');
+                await page.close().catch(() => {});
+            }
+        }
+    } catch (e) {
+        console.warn('[WA Bridge] Tab cleanup error:', e.message);
     }
 }
 
@@ -61,17 +145,20 @@ client.on('qr', async (qr) => {
         lastQrDataUrl = `data:text/plain,${qr}`;
     }
     broadcast({ type: 'qr', data: lastQrDataUrl });
+    await cleanUpTabs();
 });
 
-client.on('authenticated', () => {
+client.on('authenticated', async () => {
     sessionState = 'AUTHENTICATING';
     broadcast({ type: 'state', state: sessionState });
+    await cleanUpTabs();
 });
 
-client.on('ready', () => {
+client.on('ready', async () => {
     sessionState = 'CONNECTED';
     lastQrDataUrl = null;
     broadcast({ type: 'state', state: sessionState });
+    await cleanUpTabs();
 });
 
 client.on('disconnected', (reason) => {
@@ -80,10 +167,16 @@ client.on('disconnected', (reason) => {
 });
 
 client.on('message_create', (msg) => {
+    if (msg.timestamp < bridgeStartTime - 60) {
+        return;
+    }
     broadcast({ type: 'message_create', data: serializeMsg(msg) });
 });
 
 client.on('message', async (msg) => {
+    if (msg.timestamp < bridgeStartTime - 60) {
+        return;
+    }
     if (!msg.fromMe) {
         let contactName = null;
         try {
@@ -301,14 +394,105 @@ app.get('/unread-messages', async (req, res) => {
 
 // ── Browser Control (Puppeteer Page) ──
 
-// Navigate to a specific chat via deep link
+// Navigate to a specific chat (uses instant in-page command, falls back to search, then deep link)
 app.post('/browser/navigate', async (req, res) => {
     try {
-        const { phone } = req.body;
-        if (!phone) return res.status(400).json({ error: 'phone required' });
-        const url = `https://web.whatsapp.com/send?phone=${phone}&text&type=phone_number&app_absent=0`;
+        const { chatId, phone } = req.body;
+        const targetId = chatId || (phone ? (phone.includes('@') ? phone : `${phone}@c.us`) : null);
+        if (!targetId) return res.status(400).json({ error: 'chatId or phone required' });
+
+        const cleanPhone = targetId.replace('@c.us', '').replace('@g.us', '').replace('@lid', '');
+
+        // If the session is not connected, wait for it to connect (up to 15 seconds)
+        if (sessionState !== 'CONNECTED') {
+            console.log(`[WA Bridge] Session state is "${sessionState}". Waiting for CONNECTED...`);
+            let waitTime = 15;
+            while (sessionState !== 'CONNECTED' && waitTime > 0) {
+                await new Promise(r => setTimeout(r, 1000));
+                waitTime--;
+            }
+            if (sessionState !== 'CONNECTED') {
+                return res.status(400).json({ error: 'WhatsApp is not connected yet. Please wait for initialization.' });
+            }
+            console.log('[WA Bridge] Session connected. Proceeding with navigation.');
+        }
+
+        // 1. Try opening via internal WhatsApp Web module WWebJS.getChat (instant, no page reload!)
+        const internalOk = await client.pupPage.evaluate(async (id) => {
+            try {
+                if (window.WWebJS && typeof window.WWebJS.getChat === 'function') {
+                    const chat = await window.WWebJS.getChat(id, { getAsModel: false });
+                    if (chat) {
+                        const WAWebCmd = window.require('WAWebCmd');
+                        if (WAWebCmd && WAWebCmd.Cmd && typeof WAWebCmd.Cmd.openChatBottom === 'function') {
+                            await WAWebCmd.Cmd.openChatBottom({ chat: chat });
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            } catch (e) {
+                console.error('[WA Bridge Page] Internal openChatBottom failed:', e.message);
+                return false;
+            }
+        }, targetId);
+
+        if (internalOk) {
+            console.log(`[WA Bridge] Successfully navigated to ${targetId} using internal Cmd`);
+            return res.json({ status: 'navigated', method: 'internalCmd', chatId: targetId });
+        }
+
+        console.log(`[WA Bridge] Internal navigate failed or unavailable. Falling back to search for ${cleanPhone}...`);
+
+        // 2. Fallback to typing into the search box
+        const searchOk = await client.pupPage.evaluate(async (searchQuery) => {
+            const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+            try {
+                // Selector matches role="textbox" or data-testid="chat-list-search", or falls back to first contenteditable div (which is the search input)
+                const SEL_SEARCH = 'div[contenteditable="true"][role="textbox"], [data-testid="chat-list-search"], div[contenteditable="true"]';
+                const SEL_CHAT_LIST = '[data-testid="chat-list"]';
+                const SEL_CHAT_ITEM = '[data-testid="chat-list"] > div > div[role="button"], [data-testid="chat-list"] [role="button"]';
+
+                const input = document.querySelector(SEL_SEARCH);
+                if (!input) return false;
+
+                input.focus();
+                input.innerHTML = '';
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                await sleep(400);
+
+                const textNode = document.createTextNode(searchQuery);
+                input.appendChild(textNode);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                await sleep(1500);
+
+                const firstChat = document.querySelector(SEL_CHAT_ITEM);
+                if (firstChat) { firstChat.click(); return true; }
+
+                const chatList = document.querySelector(SEL_CHAT_LIST);
+                if (chatList) {
+                    const fallback = chatList.querySelector('[role="button"]');
+                    if (fallback) { fallback.click(); return true; }
+                }
+                return false;
+            } catch (_) {
+                return false;
+            }
+        }, cleanPhone);
+
+        if (searchOk) {
+            return res.json({ status: 'navigated', method: 'search', chatId: targetId });
+        }
+
+        // 3. Ultimate Fallback: deep link URL (reloads page, only works for c.us/phone numbers, not lid or g.us)
+        if (targetId.endsWith('@lid') || targetId.endsWith('@g.us')) {
+            return res.status(404).json({ error: `Could not find chat ${targetId} and deep links are unsupported for LID/Groups` });
+        }
+
+        console.log(`[WA Bridge] Search failed. Reloading page via send?phone for ${cleanPhone}...`);
+        const url = `https://web.whatsapp.com/send?phone=${cleanPhone}&text&type=phone_number&app_absent=0`;
         await client.pupPage.goto(url, { waitUntil: 'networkidle0' });
-        res.json({ status: 'navigated', url });
+        res.json({ status: 'navigated_fallback', url });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }

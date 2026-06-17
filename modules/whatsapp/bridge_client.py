@@ -119,8 +119,8 @@ class WABridgeClient:
         }
         return await self._request("POST", "/send-media", json=payload)
 
-    async def browser_navigate(self, phone: str) -> dict:
-        return await self._request("POST", "/browser/navigate", json={"phone": phone})
+    async def browser_navigate(self, chat_id: str) -> dict:
+        return await self._request("POST", "/browser/navigate", json={"chatId": chat_id})
 
     async def browser_type(self, text: str) -> dict:
         return await self._request("POST", "/browser/type", json={"text": text})

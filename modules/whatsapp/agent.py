@@ -32,6 +32,7 @@ class WhatsAppAgent:
         self._host = wa_cfg.get("host", "127.0.0.1")
         self._port = int(wa_cfg.get("port", 8080))
         self._auto_start = wa_cfg.get("auto_start", True)
+        self._invisible = wa_cfg.get("invisible_mode", True)
 
         self.bridge = WABridgeClient(host=self._host, port=self._port)
         self.context = WAContext()
@@ -51,6 +52,11 @@ class WhatsAppAgent:
         self._confirmer = ConfirmationManager(self)
         self._composer = Composer(config)
         self._audio = AudioRecorder()
+        self._subclass_installed = False
+        self._original_wndproc: Optional[int] = None
+        self._subclass_callback = None
+        self._subclassed_hwnd: Optional[int] = None
+        self._cached_hwnd: Optional[int] = None
         self._contact_cache: list = []
         self._contact_cache_time: float = 0
         self._polling_running = False
@@ -85,6 +91,9 @@ class WhatsAppAgent:
             logger.error("WhatsApp agent initialization timed out")
         except Exception as e:
             logger.error(f"WhatsApp agent initialization failed: {e}")
+
+        # Start a background poller to ensure the window is hidden and subclassed as soon as it appears
+        threading.Thread(target=self._subclass_poller_loop, daemon=True, name="wa-subclass-poll").start()
 
     def stop(self):
         self._polling_running = False
@@ -170,7 +179,7 @@ class WhatsAppAgent:
         self._bridge_process = subprocess.Popen(
             ["node", str(BRIDGE_SCRIPT)],
             cwd=str(BRIDGE_DIR),
-            env={"WA_BRIDGE_PORT": str(self._port), **__import__("os").environ},
+            env={"WA_BRIDGE_PORT": str(self._port), "WA_INVISIBLE": str(self._invisible).lower(), **__import__("os").environ},
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -211,6 +220,155 @@ class WhatsAppAgent:
         logger.error("WA bridge did not become ready within timeout")
         return False
 
+    # ── Window Management (Win32 subclassing & position) ──
+
+    def _find_whatsapp_hwnd(self) -> Optional[int]:
+        import ctypes
+        from ctypes import wintypes
+        import psutil
+
+        user32 = ctypes.windll.user32
+
+        if self._cached_hwnd is not None and user32.IsWindow(self._cached_hwnd):
+            return self._cached_hwnd
+
+        browser_pid = None
+        try:
+            res = self._sync(self.bridge.get_browser_pid(), timeout=2.0)
+            browser_pid = res.get("pid")
+        except Exception:
+            pass
+
+        target_pids = set()
+        if browser_pid is not None:
+            target_pids.add(browser_pid)
+            try:
+                parent = psutil.Process(browser_pid)
+                for child in parent.children(recursive=True):
+                    target_pids.add(child.pid)
+            except Exception:
+                pass
+
+        found = []
+
+        def enum_callback(hwnd, lParam):
+            w_pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(w_pid))
+            pid_val = w_pid.value
+
+            if browser_pid is not None:
+                if pid_val in target_pids:
+                    c_buf = ctypes.create_unicode_buffer(256)
+                    user32.GetClassNameW(hwnd, c_buf, 256)
+                    if c_buf.value == "Chrome_WidgetWin_1":
+                        found.append(hwnd)
+                        return False  # Stop enumerating
+            else:
+                length = user32.GetWindowTextLengthW(hwnd) + 1
+                if length > 1:
+                    buf = ctypes.create_unicode_buffer(length)
+                    user32.GetWindowTextW(hwnd, buf, length)
+                    wt = buf.value.lower()
+                    if "whatsapp" in wt:
+                        try:
+                            proc = psutil.Process(pid_val)
+                            if proc.name().lower() in ("chrome.exe", "chromium.exe"):
+                                found.append(hwnd)
+                                return False  # Stop enumerating
+                        except Exception:
+                            pass
+            return True
+
+        EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows(EnumWindowsProc(enum_callback), 0)
+        hwnd = found[0] if found else None
+        if hwnd is not None:
+            self._cached_hwnd = hwnd
+        return hwnd
+
+    def _ensure_window_subclass(self) -> bool:
+        if self._subclass_installed:
+            return True
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        hwnd = self._find_whatsapp_hwnd()
+        if not hwnd:
+            logger.warning("Cannot subclass: WhatsApp HWND not found")
+            return False
+
+        if self._subclassed_hwnd and self._subclassed_hwnd != hwnd and self._original_wndproc:
+            user32.SetWindowLongPtrW(self._subclassed_hwnd, -4, self._original_wndproc)
+            self._original_wndproc = None
+
+        if self._subclassed_hwnd == hwnd:
+            self._subclass_installed = True
+            return True
+
+        WM_CLOSE = 0x0010
+        WM_SYSCOMMAND = 0x0112
+        SC_CLOSE = 0xF060
+        GWLP_WNDPROC = -4
+
+        WNDPROC = ctypes.WINFUNCTYPE(
+            ctypes.c_int64, wintypes.HWND, ctypes.c_uint,
+            ctypes.c_uint64, ctypes.c_int64
+        )
+
+        user32.CallWindowProcW.argtypes = [
+            ctypes.c_int64, wintypes.HWND, wintypes.UINT,
+            wintypes.WPARAM, wintypes.LPARAM
+        ]
+        user32.CallWindowProcW.restype = ctypes.c_int64
+        user32.SetWindowLongPtrW.argtypes = [
+            wintypes.HWND, ctypes.c_int, WNDPROC
+        ]
+        user32.SetWindowLongPtrW.restype = ctypes.c_int64
+
+        @WNDPROC
+        def new_wndproc(hWnd, msg, wParam, lParam):
+            if msg == WM_CLOSE:
+                user32.MoveWindow(hWnd, -3000, 0, 1280, 800, True)
+                user32.ShowWindow(hWnd, 0)
+                return 0
+            if msg == WM_SYSCOMMAND and (wParam & 0xFFF0) == SC_CLOSE:
+                user32.MoveWindow(hWnd, -3000, 0, 1280, 800, True)
+                user32.ShowWindow(hWnd, 0)
+                return 0
+            return user32.CallWindowProcW(
+                self._original_wndproc, hWnd, msg, wParam, lParam
+            )
+
+        old = user32.SetWindowLongPtrW(hwnd, GWLP_WNDPROC, new_wndproc)
+        self._original_wndproc = old
+        self._subclass_callback = new_wndproc
+        self._subclassed_hwnd = hwnd
+        self._subclass_installed = True
+        logger.info("Window subclass installed: WM_CLOSE hides instead of closing")
+        if self._invisible:
+            self._hide_window_immediate(hwnd)
+            logger.info("WhatsApp window hidden on launch")
+        return True
+
+    def _hide_window_immediate(self, hwnd: int):
+        import ctypes
+        user32 = ctypes.windll.user32
+        user32.MoveWindow(hwnd, -3000, 0, 1280, 800, True)
+        user32.ShowWindow(hwnd, 0)
+
+    def _subclass_poller_loop(self):
+        # Poll periodically for up to 60 seconds on launch until the window is found and subclassed
+        logger.info("WhatsApp window subclass poller started")
+        for i in range(60):
+            if self._subclass_installed:
+                logger.info("Subclass poller: WhatsApp window already subclassed, stopping poller")
+                break
+            if self._ensure_window_subclass():
+                logger.info("Subclass poller: Successfully subclassed and hid WhatsApp window")
+                break
+            time.sleep(1.0)
+
     # ── Session Initialization ──
 
     async def initialize_session(self) -> bool:
@@ -228,6 +386,7 @@ class WhatsAppAgent:
             self._initialized = True
             import threading
             threading.Timer(5.0, self.refresh_contacts).start()
+            threading.Timer(2.0, self._ensure_window_subclass).start()
             self._update_hud_state()
             return True
 
@@ -251,6 +410,7 @@ class WhatsAppAgent:
             self._initialized = True
             import threading
             threading.Timer(5.0, self.refresh_contacts).start()
+            threading.Timer(2.0, self._ensure_window_subclass).start()
             logger.info("WhatsApp session established via QR")
             return True
 
@@ -331,6 +491,7 @@ class WhatsAppAgent:
             self.context.state = WAState.IDLE
             import threading
             threading.Timer(10.0, self.refresh_contacts).start()
+            threading.Timer(3.0, self._ensure_window_subclass).start()
         self._update_hud_state()
 
     async def _handle_qr_event(self, qr_data: str):
@@ -374,8 +535,7 @@ class WhatsAppAgent:
     # ── Browser Actions (thread-safe) ──
 
     def browser_navigate_to_chat(self, chat_id: str):
-        phone = chat_id.replace("@c.us", "").replace("@g.us", "")
-        self._sync(self.bridge.browser_navigate(phone))
+        self._sync(self.bridge.browser_navigate(chat_id))
 
     def browser_type_message(self, text: str):
         self._sync(self.bridge.browser_type(text))
@@ -397,80 +557,57 @@ class WhatsAppAgent:
 
     def browser_show(self):
         try:
-            self._sync(self.bridge.browser_show())
-            
-            # Fetch browser PID from the bridge for precise matching
-            browser_pid = None
-            try:
-                res = self._sync(self.bridge.get_browser_pid(), timeout=5.0)
-                browser_pid = res.get("pid")
-                logger.info(f"Retrieved WhatsApp browser PID: {browser_pid}")
-            except Exception as e:
-                logger.warning(f"Could not retrieve browser PID: {e}")
-            
+            self._ensure_window_subclass()
+
             import ctypes
             from ctypes import wintypes
-            import psutil
             user32 = ctypes.windll.user32
-            
-            hwnds = []
-            def enum_callback(hwnd, lParam):
-                if not user32.IsWindowVisible(hwnd):
-                    return True
-                
-                w_pid = wintypes.DWORD()
-                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(w_pid))
-                pid_val = w_pid.value
-                
-                matched = False
-                if browser_pid is not None:
-                    try:
-                        proc = psutil.Process(pid_val)
-                        curr = proc
-                        while curr is not None:
-                            if curr.pid == browser_pid:
-                                hwnds.append(hwnd)
-                                matched = True
-                                logger.info(f"Matched WhatsApp window (hwnd={hwnd}) via browser PID {browser_pid} hierarchy")
-                                break
-                            curr = curr.parent()
-                    except Exception:
-                        pass
-                
-                if not matched:
-                    length = user32.GetWindowTextLengthW(hwnd) + 1
-                    if length > 1:
-                        buf = ctypes.create_unicode_buffer(length)
-                        user32.GetWindowTextW(hwnd, buf, length)
-                        wt = buf.value.lower()
-                        if "whatsapp" in wt:
-                            try:
-                                proc = psutil.Process(pid_val)
-                                if proc.name().lower() in ("chrome.exe", "chromium.exe"):
-                                    hwnds.append(hwnd)
-                                    logger.info(f"Matched WhatsApp window (hwnd={hwnd}) via fallback title/name check ('{wt}')")
-                            except Exception:
-                                pass
-                return True
-                
-            EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-            user32.EnumWindows(EnumWindowsProc(enum_callback), 0)
-            
-            if not hwnds:
+
+            hwnd = self._find_whatsapp_hwnd()
+            if not hwnd:
                 logger.warning("No WhatsApp window found to show")
                 return False
-                
-            logger.info(f"Showing {len(hwnds)} WhatsApp window(s)")
-            for hwnd in hwnds:
-                user32.keybd_event(0x12, 0, 0, 0) # ALT down
-                user32.keybd_event(0x12, 0, 2, 0) # ALT up
-                user32.ShowWindow(hwnd, 9) # SW_RESTORE
-                user32.ShowWindow(hwnd, 5) # SW_SHOW
-                user32.SetForegroundWindow(hwnd)
-                
+
+            logger.info(f"Showing WhatsApp window (hwnd={hwnd})")
+
+            SWP_SHOWWINDOW = 0x0040
+            SWP_NOSIZE = 0x0001
+            SWP_NOZORDER = 0x0004
+            flags = SWP_SHOWWINDOW | SWP_NOZORDER
+            user32.SetWindowPos(hwnd, 0, 0, 0, 1280, 800, flags)
+            user32.SetForegroundWindow(hwnd)
+
+            RDW_INVALIDATE = 0x0001
+            RDW_UPDATENOW = 0x0100
+            RDW_ALLCHILDREN = 0x0080
+            user32.RedrawWindow(hwnd, None, None, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN)
+
+            self.context.state = WAState.BROWSER_VISIBLE
+            logger.info("WhatsApp window shown on-screen")
             return True
         except Exception as e:
             logger.error(f"Failed to show WhatsApp browser: {e}")
+            return False
+
+    def browser_hide(self):
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+
+            hwnd = self._find_whatsapp_hwnd()
+            if not hwnd:
+                logger.warning("No WhatsApp window found to hide")
+                return False
+
+            logger.info(f"Hiding WhatsApp window (hwnd={hwnd})")
+            user32.MoveWindow(hwnd, -3000, 0, 1280, 800, True)
+            user32.ShowWindow(hwnd, 0)
+
+            self.context.state = WAState.IDLE
+            logger.info("WhatsApp window hidden off-screen")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to hide WhatsApp browser: {e}")
             return False
 
     # ── Active Chat Polling ──

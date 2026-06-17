@@ -285,6 +285,10 @@ class OllamaToolRouter:
             tools = [
                 "- whatsapp_send: WhatsApp message. data={\"action\":\"send\", \"recipient\": contact/person, \"message\": exact message body}\n",
                 "- whatsapp_check: check for unread WhatsApp messages or show notifications. data={\"silent\": optional bool (true if user explicitly asks to 'show' instead of read)}\n",
+                "- whatsapp_open: show/open/launch the WhatsApp window on screen. data={\"action\":\"open\"}\n",
+                "- whatsapp_open_notification: open a WhatsApp notification/message. Use when user says \"open it on WhatsApp\", \"show me this message\", etc. data={\"action\":\"open_notification\"}\n",
+                "- whatsapp_open_chat: open/navigate to a specific contact's chat on WhatsApp and bring the window on-screen. data={\"recipient\": contact/person name}\n",
+                "- whatsapp_close: hide/close the WhatsApp window. data={\"action\":\"close\"}\n",
                 "- gmail_check: general inbox: list recent emails or check for unread. data={\"unread_only\": optional bool}\n",
                 "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n",
                 "- gmail_get_message: read a specific email from a sender. data={\"from\": sender name}\n",
@@ -305,6 +309,10 @@ class OllamaToolRouter:
             ]
             rules = [
                 "- For 'check my messages', 'do I have any new messages', 'who texted me on whatsapp', or 'show me my recent WhatsApp notifications', use whatsapp_check. NEVER use gmail_check for WhatsApp.\n",
+                "- For 'open WhatsApp', 'show WhatsApp', or 'launch WhatsApp', use whatsapp_open.\n",
+                "- For 'open it on WhatsApp', 'show me this message on WhatsApp', 'show it to me on WhatsApp', or 'open that on WhatsApp', use whatsapp_open_notification.\n",
+                "- For 'show me X's messages on WhatsApp' or 'open X's chat on WhatsApp', use whatsapp_open_chat with recipient set to the contact name.\n",
+                "- For 'close WhatsApp', 'hide WhatsApp', or 'dismiss WhatsApp', use whatsapp_close.\n",
                 "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
                 "- For 'read email from X', use gmail_get_message with data={\"from\": person name}.\n",
                 "- For 'reply to that email', use gmail_reply with data={\"body\": reply text}.\n",
@@ -448,6 +456,10 @@ class OllamaToolRouter:
             "system_hotkey": Intent.DESKTOP_HOTKEY.value,
             "media_control": Intent.DESKTOP_CONTROL.value,
             "app_launch": Intent.DESKTOP_LAUNCH.value,
+            "whatsapp_open": Intent.WHATSAPP_CHECK.value,
+            "whatsapp_open_notification": Intent.WHATSAPP_CHECK.value,
+            "whatsapp_open_chat": Intent.WHATSAPP_CHECK.value,
+            "whatsapp_close": Intent.WHATSAPP_CHECK.value,
         }
         return mapping.get(tool, tool)
 
@@ -496,6 +508,10 @@ class GroqToolRouter(OllamaToolRouter):
             tools = [
                 "- whatsapp_send: WhatsApp message. data={\"action\":\"send\", \"recipient\": contact/person, \"message\": exact message body}\n",
                 "- whatsapp_check: check for unread WhatsApp messages or show notifications. data={\"silent\": optional bool (true if user explicitly asks to 'show' instead of read)}\n",
+                "- whatsapp_open: show/open/launch the WhatsApp window on screen. data={\"action\":\"open\"}\n",
+                "- whatsapp_open_notification: open a WhatsApp notification/message. Use when user says \"open it on WhatsApp\", \"show me this message\", etc. data={\"action\":\"open_notification\"}\n",
+                "- whatsapp_open_chat: open/navigate to a specific contact's chat on WhatsApp and bring the window on-screen. data={\"recipient\": contact/person name}\n",
+                "- whatsapp_close: hide/close the WhatsApp window. data={\"action\":\"close\"}\n",
                 "- gmail_check: general inbox: list recent emails or check for unread. data={\"unread_only\": optional bool}\n",
                 "- gmail_send: email. data={\"recipient\": string, \"subject\": string, \"body\": string}\n",
                 "- gmail_get_message: read a specific email from a sender. data={\"from\": sender name}\n",
@@ -516,6 +532,10 @@ class GroqToolRouter(OllamaToolRouter):
             ]
             rules = [
                 "- For 'check my messages', 'do I have any new messages', 'who texted me on whatsapp', or 'show me my recent WhatsApp notifications', use whatsapp_check. NEVER use gmail_check for WhatsApp.\n",
+                "- For 'open WhatsApp', 'show WhatsApp', or 'launch WhatsApp', use whatsapp_open.\n",
+                "- For 'open it on WhatsApp', 'show me this message on WhatsApp', 'show it to me on WhatsApp', or 'open that on WhatsApp', use whatsapp_open_notification.\n",
+                "- For 'show me X's messages on WhatsApp' or 'open X's chat on WhatsApp', use whatsapp_open_chat with recipient set to the contact name.\n",
+                "- For 'close WhatsApp', 'hide WhatsApp', or 'dismiss WhatsApp', use whatsapp_close.\n",
                 "- Extract only the actual message body for WhatsApp/email. Example: \"Can you tell Vakar on WhatsApp that the presentation date has been rescheduled to 17th\" => recipient \"Vakar\", message \"The presentation date has been rescheduled to 17th\".\n",
                 "- For 'read email from X', use gmail_get_message with data={\"from\": person name}.\n",
                 "- For 'reply to that email', use gmail_reply with data={\"body\": reply text}.\n",
@@ -688,6 +708,40 @@ class IntentRouter:
                 Intent.WHATSAPP_CHECK,
                 tool="whatsapp_check",
                 data={"silent": True}
+            ),
+            KeywordRule(
+                "whatsapp_open",
+                [r"^\s*(?:show|open|launch)\s+whatsapp\s*[.!?]*$"],
+                Intent.WHATSAPP_CHECK,
+                confidence=0.98,
+                tool="whatsapp_check",
+                data={"action": "open"}
+            ),
+            KeywordRule(
+                "whatsapp_open_notification",
+                [
+                    r"^\s*(?:open|show)\s+(?:it|this|that)\s+(?:to\s+me\s+)?(?:message\s+)?(?:on\s+)?whatsapp\s*[.!?]*$",
+                    r"^\s*show\s+me\s+(?:this|that)\s+message\s+(?:on\s+)?whatsapp\s*[.!?]*$",
+                ],
+                Intent.WHATSAPP_CHECK,
+                confidence=0.97,
+                tool="whatsapp_check",
+                data={"action": "open_notification"}
+            ),
+            KeywordRule(
+                "whatsapp_open_chat",
+                [r"^\s*show\s+me\s+(.+?)'s\s+messages\s+(?:on\s+)?whatsapp\s*[.!?]*$"],
+                Intent.WHATSAPP_CHECK,
+                confidence=0.96,
+                tool="whatsapp_check",
+                data={"action": "open_chat"}
+            ),
+            KeywordRule(
+                "whatsapp_hide",
+                [r"^\s*(?:close|hide|dismiss)\s+whatsapp\s*[.!?]*$"],
+                Intent.WHATSAPP_CHECK,
+                tool="whatsapp_check",
+                data={"silent": True, "action": "close"}
             ),
             KeywordRule(
                 "stop",
@@ -1221,6 +1275,7 @@ class IntentRouter:
         "youtube_next_video", "youtube_prev_video",
         "basic_chat",
         "persona_butler", "persona_friend",
+        "whatsapp_open", "whatsapp_hide",
     }
 
     def _match_rules(self, text, rule_names=None):
@@ -1248,6 +1303,9 @@ class IntentRouter:
         if best_match.name == "set_volume":
             level = max(0, min(100, int(best_match_obj.group("level"))))
             data = {"app": "system", "action": "volume_set", "level": level}
+        elif best_match.name == "whatsapp_open_chat":
+            recipient = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
+            data = {"action": "open_chat", "recipient": recipient}
         elif best_match.name in ("focus_window", "minimize_window", "maximize_window", "restore_window", "close_window"):
             target = best_match_obj.group(1).strip() if best_match_obj.lastindex else ""
             data = {"action": data.get("action"), "target": target}
@@ -1423,7 +1481,9 @@ class IntentRouter:
         # Step 3: If LLM is confident, use its result
         known_tools = {"youtube_search_latest", "youtube_search", "youtube_play",
                        "browser_search", "browser_open_url",
-                       "spotify_play", "spotify_control", "spotify_like"}
+                       "spotify_play", "spotify_control", "spotify_like",
+                       "whatsapp_open", "whatsapp_close",
+                       "whatsapp_open_notification", "whatsapp_open_chat"}
         llm_tool = llm_result.get("tool", "")
         is_known_tool = llm_tool in known_tools
         if (llm_intent != Intent.UNKNOWN.value and llm_confidence >= 0.7) or \

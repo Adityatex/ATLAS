@@ -277,6 +277,14 @@ class AtlasCore:
     def _handle_input_text(self, text, source="voice"):
         cleaned = (text or "").strip()
         if not cleaned: return
+        
+        # Fix for Whisper misinterpreting "WhatsApp" as "what is up"
+        cleaned = re.sub(
+            r"(?i)\b(open|close|show|dismiss|hide|start|launch|quit|exit|on|using|via|message|check)\s+(?:my\s+|the\s+)?(what is up|what\'s up|whats up)\b",
+            r"\1 WhatsApp",
+            cleaned
+        )
+        
         logger.info(f"Input received from {source}: {cleaned}")
         
         active_session = self.get_active_email_session()
@@ -683,7 +691,8 @@ class AtlasCore:
             return True
 
         if intent == Intent.WHATSAPP_CHECK.value:
-            payload = {"app": "whatsapp", "action": "check", **data}
+            default_action = data.pop("action", "check") if isinstance(data, dict) else "check"
+            payload = {"app": "whatsapp", "action": default_action, **data}
             TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=payload)
             return True
 
@@ -745,6 +754,13 @@ class AtlasCore:
                 return True
             payload = {"action": data.get("action", "play"), **data}
             TaskDispatcher.process_youtube_task(self, text, stop_event=stop_event, data_override=payload)
+            return True
+
+        if tool.startswith("whatsapp_"):
+            payload = dict(data)
+            payload.setdefault("app", "whatsapp")
+            payload.setdefault("action", tool.removeprefix("whatsapp_"))
+            TaskDispatcher.process_desktop_task(self, text, stop_event=stop_event, data_override=payload)
             return True
 
         if intent in (Intent.GMAIL_CHECK.value, Intent.GMAIL_SEND.value, Intent.GMAIL_GET_MESSAGE.value, Intent.GMAIL_REPLY.value, Intent.GMAIL_BATCH_MODIFY.value, Intent.GMAIL_URGENT.value):

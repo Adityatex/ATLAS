@@ -97,6 +97,7 @@ wa_bridge:
   host: "127.0.0.1"
   port: 8080
   auto_start: true
+  invisible_mode: true
 
 browseros:
   enabled: true

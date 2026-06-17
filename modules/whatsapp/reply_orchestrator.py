@@ -34,8 +34,6 @@ class ReplyOrchestrator:
         self._agent.context.active_chat_id = chat_id
         self._agent.context.active_chat_name = contact_name
 
-        if self._agent.speaker:
-            self._agent.speaker.speak(f"Opening {contact_name}'s chat.")
         return True
 
     # ── Flow B: Prepare message in active browser chat ──
@@ -95,6 +93,7 @@ class ReplyOrchestrator:
                 self._agent.browser_navigate_to_chat(target_id)
         else:
             self._agent.browser_navigate_to_chat(target_id)
+            self._agent.browser_show()
 
         self._agent.context.state = WAState.BROWSER_VISIBLE
         self._agent.context.active_chat_id = target_id

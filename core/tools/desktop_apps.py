@@ -271,6 +271,10 @@ def _parse_whatsapp(text):
     if re.search(r"\b(?:open|show|launch)\s+whatsapp\b", lower):
         return DesktopAppIntent("whatsapp", "open", {}, text)
 
+    # Pattern 5b: close/hide whatsapp
+    if re.search(r"\b(?:close|hide|dismiss)\s+whatsapp\b", lower):
+        return DesktopAppIntent("whatsapp", "close", {"action": "close"}, text)
+
     # Pattern 6: send <short> to <recipient> (fallback)
     m = re.search(r"\bsend\s+(.+?)\s+to\s+(.+?)$", text, re.IGNORECASE)
     if m:

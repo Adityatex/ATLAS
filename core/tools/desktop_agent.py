@@ -416,18 +416,86 @@ class DesktopToolWrapper:
         message = data.get("message", "")
 
         if action == "open":
-            if self._core and hasattr(self._core, "whatsapp") and self._core.whatsapp.is_initialized:
-                self._core.whatsapp.browser_show()
-                self._log_action("whatsapp", "open", data, True)
-                return _make_result(
-                    ok=True, action="open", app="whatsapp",
-                    user_message="Opening WhatsApp.",
-                )
+            if self._core and hasattr(self._core, "whatsapp"):
+                if self._core.whatsapp.browser_show():
+                    self._log_action("whatsapp", "open", data, True)
+                    return _make_result(
+                        ok=True, action="open", app="whatsapp",
+                        user_message="Opening WhatsApp.",
+                    )
             webbrowser.open("https://web.whatsapp.com")
             self._log_action("whatsapp", "open", data, True)
             return _make_result(
                 ok=True, action="open", app="whatsapp",
                 user_message="Opening WhatsApp Web in your browser.",
+            )
+
+        if action == "open_notification":
+            if self._core and hasattr(self._core, "whatsapp") and self._core.whatsapp.is_initialized:
+                wa = self._core.whatsapp
+                if wa.context.last_notification is not None:
+                    wa.open_browser_to_notification()
+                    name = wa.context.active_chat_name or "Unknown"
+                    self._log_action("whatsapp", "open_notification", data, True)
+                    return _make_result(
+                        ok=True, action="open_notification", app="whatsapp",
+                        user_message=f"Opening {name}'s chat.",
+                    )
+                else:
+                    msg = "I'm not sure which message you mean. You have no recent notifications."
+                    self._log_action("whatsapp", "open_notification", data, False)
+                    return _make_result(
+                        ok=False, action="open_notification", app="whatsapp",
+                        user_message=msg,
+                    )
+            self._log_action("whatsapp", "open_notification", data, False)
+            return _make_result(
+                ok=False, action="open_notification", app="whatsapp",
+                user_message="WhatsApp is not connected.",
+            )
+
+        if action == "open_chat":
+            recipient = data.get("recipient", "")
+            if not recipient:
+                return _make_result(
+                    ok=False, action="open_chat", app="whatsapp",
+                    user_message="Which chat would you like to open?",
+                )
+            if self._core and hasattr(self._core, "whatsapp") and self._core.whatsapp.is_initialized:
+                wa = self._core.whatsapp
+                result = wa.navigate_to_contact(recipient)
+                if result:
+                    name = wa.context.active_chat_name or recipient
+                    self._log_action("whatsapp", "open_chat", {"recipient": recipient}, True)
+                    return _make_result(
+                        ok=True, action="open_chat", app="whatsapp",
+                        user_message=f"Opening {name}'s chat.",
+                    )
+                else:
+                    msg = f"Could not find a contact named {recipient}."
+                    self._log_action("whatsapp", "open_chat", {"recipient": recipient}, False)
+                    return _make_result(
+                        ok=False, action="open_chat", app="whatsapp",
+                        user_message=msg,
+                    )
+            self._log_action("whatsapp", "open_chat", {"recipient": recipient}, False)
+            return _make_result(
+                ok=False, action="open_chat", app="whatsapp",
+                user_message="WhatsApp is not connected.",
+            )
+
+        if action in ("close", "hide"):
+            if self._core and hasattr(self._core, "whatsapp") and self._core.whatsapp.is_initialized:
+                self._core.whatsapp.browser_hide()
+                self._log_action("whatsapp", "close", data, True)
+                return _make_result(
+                    ok=True, action="close", app="whatsapp",
+                    user_message="Hiding WhatsApp.",
+                )
+            self._log_action("whatsapp", "close", data, False)
+            return _make_result(
+                ok=False, action="close", app="whatsapp",
+                user_message="WhatsApp is not open.",
             )
 
         if action == "check":
