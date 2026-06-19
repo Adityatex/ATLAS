@@ -313,7 +313,7 @@ class Brain:
             logger.info(f"System prompt updated ({len(prompt)} chars)")
 
     def naturalize(self, text):
-        if not text or text.endswith("?") or len(text) < 5:
+        if not text or text.endswith("?") or len(text) < 45:
             return text
         try:
             prompt = (
@@ -321,7 +321,10 @@ class Brain:
                 f"Keep it concise and conversational, but strictly preserve all specific times, dates, and numbers. Do not add information.\n\n"
                 f"Text: {text}\n\nRephrased:"
             )
-            if self.local_client.available:
+            if self.cloud_client.available:
+                sys_prompt = "You are ATLAS, an advanced AI rephrasing text for speech."
+                return self.cloud_client.generate(sys_prompt, prompt)
+            elif self.local_client.available:
                 sys_prompt = f"{getattr(self, '_system_prompt', '')}\n\nYou are rephrasing text for speech."
                 return self.local_client.generate(sys_prompt, prompt)
             return text

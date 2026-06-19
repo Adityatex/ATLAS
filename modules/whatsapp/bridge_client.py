@@ -131,6 +131,10 @@ class WABridgeClient:
     async def get_active_chat(self) -> dict:
         return await self._request("GET", "/browser/active-chat")
 
+    async def get_active_chat_has_text(self) -> bool:
+        res = await self._request("GET", "/browser/active-chat-has-text")
+        return res.get("hasText", False)
+
     async def browser_show(self) -> dict:
         return await self._request("POST", "/browser/show")
 

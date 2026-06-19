@@ -252,8 +252,18 @@ class CalendarAgent:
         summary = data.get("summary", "")
         date_str = data.get("date", "")
         time_str = data.get("time", "")
-        duration = data.get("duration_minutes", 30)
-        attendees_raw = data.get("attendees", [])
+        duration = data.get("duration_minutes")
+        if duration is None:
+            duration = 30
+        else:
+            try:
+                duration = int(duration)
+            except (ValueError, TypeError):
+                duration = 30
+
+        attendees_raw = data.get("attendees")
+        if not isinstance(attendees_raw, list):
+            attendees_raw = []
         recurrence = data.get("recurrence", None)
 
         if not summary:
@@ -740,7 +750,18 @@ class CalendarAgent:
                 creds = Credentials.from_authorized_user_file(str(token_path), scopes)
             if not creds or not creds.valid:
                 if creds and creds.expired and creds.refresh_token:
-                    creds.refresh(Request())
+                    try:
+                        creds.refresh(Request())
+                    except Exception as e:
+                        logger.warning(f"Calendar token refresh failed ({e}), re-authenticating...")
+                        if token_path.exists():
+                            token_path.unlink()
+                        if creds_path.exists():
+                            flow = InstalledAppFlow.from_client_secrets_file(str(creds_path), scopes)
+                            creds = flow.run_local_server(port=0)
+                        else:
+                            logger.warning("Calendar credentials not found")
+                            return None
                 elif creds_path.exists():
                     flow = InstalledAppFlow.from_client_secrets_file(str(creds_path), scopes)
                     creds = flow.run_local_server(port=0)

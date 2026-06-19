@@ -16,8 +16,8 @@
 
 ### 1. Neural Core & Intelligence
 *   **Hybrid LLM Architecture**: 
-    *   **Cloud Logic**: Powered by **Groq** (`llama-3.3-70b-versatile` for chat, `llama-3.1-8b-instant` for fast tool extraction) for lightning-fast, complex reasoning.
-    *   **Local Processing**: **liquiai -  lfm 2.5 - 1.2b** handles domain classification, sensitive data processing, and offline fallback.
+    *   **Cloud Logic**: Powered by **Groq** (`llama-3.3-70b-versatile` for chat, `llama-3.1-8b-instant` for fast tool extraction) and **Google AI Studio** (`gemini-3.1-flash-lite` for automated email summaries) for lightning-fast reasoning and background summarization.
+    *   **Local Processing**: Powered by **Ollama** running **liquidai/lfm2.5-1.2b-instruct** to handle domain classification, sensitive data processing, and offline fallback.
 *   **Persistent Memory**: Integrated **ChromaDB** vector database allowing ATLAS to remember past conversations, user preferences, and specific details using **nomic-embed-text**.
 
 ### 2. Voice Interaction (Hands-Free)
@@ -29,7 +29,7 @@
 ### 3. Desktop & Application Automation
 *   **Universal OS Control**: Deep integration via **AutoHotkey** and **Win32 APIs (ctypes)** to control Windows, manage files, and execute system commands.
 *   **Advanced Window Management**: Seamless window tiling (grid, side-by-side, left-stacked), resizing, moving, and dynamic window transparency controls (auto-applied glass effect on focus/launch).
-*   **Interactive Messaging**: Specialized **WhatsApp** agent capable of multi-step contact selection and message drafting.
+*   **Interactive Messaging**: Specialized background-running **WhatsApp** agent powered by a Node.js bridge and Win32 subclassing, supporting browser-mode composition, voice notes (PTT), and HUD-based quick replies.
 *   **Media Control**: Real-time **Spotify** integration and system-wide volume/media management.
 *   **Application Launcher**: Instant access to VS Code, Discord, Valorant, Brave, and other workspace tools with automatic lifecycle management (graceful close/force kill) and system telemetry monitoring.
 
@@ -68,7 +68,7 @@ ATLAS is designed as a modular, multimodal assistant that performs a wide range 
 - Google APIs (Gmail, Calendar, Drive, Tasks)
 - Media & Social: Spotify, YouTube, Discord, WhatsApp (automation agents)
 - Ecosystems: Browser profiles (Playwright + BrowserOS via MCP)
-- Local speech models (Whisper, ONNX), TTS engines (Kokoro ONNX), and hardware telemetry
+- Local speech models (Whisper, ONNX), TTS engines (Piper ONNX), and hardware telemetry
 
 **Notes on Safety & Privacy**
 
@@ -86,7 +86,7 @@ ATLAS uses a sophisticated multi-stage intent router to intelligently direct req
 
 **Models used by the intent router**
 
-- **Domain Classifier (Local)**: `lfm2.5:1.2b-instruct` in Ollama, as configured in `config/settings.yaml`. Ensures fast, private pre-routing.
+- **Domain Classifier (Local)**: `liquidai/lfm2.5-1.2b-instruct` in Ollama, as configured in `config/settings.yaml`. Ensures fast, private pre-routing.
 - **Tool Router (Cloud)**: `llama-3.1-8b-instant` in Groq. Provides intelligent argument extraction and intent resolution within the selected domain.
 
 ## 💬 General Chat Handling
@@ -117,6 +117,32 @@ ATLAS stores long-term memory separately from the short conversational history s
 - `save_fact()` writes a durable fact using the memory classifier.
 - `get_context()` and `get_formatted_memory()` prepare memory snippets for chat injection.
 
+## 💬 WhatsApp Agent Module
+
+The WhatsApp Agent is a core communication module in ATLAS that enables hands-free messaging, contact resolution, and notification management. It is designed to act as a background automation agent, minimizing screen disruption while maintaining full conversational capability.
+
+### 1. Architecture & Bridge Service
+*   **Node.js Bridge (`services/wa-bridge/`)**: The module runs a background Node.js service using `whatsapp-web.js` (an API client that interfaces with WhatsApp Web via Puppeteer/Chromium).
+*   **Communication Protocol**: The bridge exposes a REST API for executing actions (sending messages, navigating, querying active states) and a WebSocket endpoint for streaming real-time events (incoming messages, connection state changes, QR codes, user typing).
+*   **Session Lifecycle & QR Pairing**: If the session is unlinked, the bridge exposes the pairing QR code, which ATLAS captures and renders on the holographic Desktop HUD. Pair confirmation speaks a notification to the user, and the session is cached locally under `.wwebjs_cache`.
+
+### 2. Window Subclassing & Invisible Mode
+*   **Win32 Window Subclassing**: Rather than running in a standard window, the WhatsApp browser process window is subclassed via ctypes and Win32 APIs.
+*   **WM_CLOSE Redirection**: When a close event (`WM_CLOSE` or `SC_CLOSE`) is sent to the WhatsApp window, it is intercepted and overridden. Instead of exiting the browser process, the window is moved off-screen (to coordinate `-3000, 0`) and hidden. This preserves the Chromium session state and avoids slow process restarts.
+*   **Invisible Mode**: By default, WhatsApp runs in "Invisible Mode", running off-screen until explicitly requested on-screen.
+
+### 3. Messaging Workflows (Interaction Flows)
+*   **Flow A: Browser Show from Notification**: When the user asks to view a new notification, the browser window moves on-screen and navigates to the active conversation thread.
+*   **Flow B: Browser Drafting**: Translates spoken text to drafts typed directly into the browser's chat input area. The agent reads back the message and waits for a voice confirmation ("send it" / "cancel") or a 30-second inactivity timeout.
+*   **Flow C: Contact Navigation**: Uses a contact query to fuzzy match and navigate the browser to a specific chat, automatically bringing it into the foreground.
+*   **Flow D: Direct HUD Reply**: Allows the user to compose and send messages to notifications directly from the transparent HUD without showing or opening the browser window.
+*   **Voice Notes (Push-to-Talk)**: Integrates with the system microphone (`AudioRecorder`) to record voice notes and send them as native `.ogg` audio file attachments.
+
+### 4. Advanced Interaction Telemetry
+*   **Phonetic & Fuzzy Contact Resolver**: A three-layer matching engine (phonetic algorithms + Levenshtein distance) resolves voice-transcribed names to the correct WhatsApp contact IDs.
+*   **Active Chat Polling**: Periodically queries the browser to track active chats. If the user manually switches contacts or starts typing manually, the agent automatically clears its draft state and yields control.
+*   **User Typing Back-off**: Listens to browser events via WebSockets. If the user starts typing manually on the physical keyboard while the agent is preparing a draft, the agent instantly stops, cancels the audio confirmation, and releases command context.
+
 ## 🧠 Models Used
 
 This section maps core tasks and subsystems in ATLAS to the primary models and local artifacts used by the project.
@@ -124,6 +150,7 @@ This section maps core tasks and subsystems in ATLAS to the primary models and l
 - **LLMs (reasoning & dialog)**
     - **Groq Chat Model**: `llama-3.3-70b-versatile` — cloud-first model for conversational depth, complex multi-step reasoning, and general chat.
     - **Groq Tool Model**: `llama-3.1-8b-instant` — ultra-fast model used specifically for structured tool extraction and argument parsing in Stage 2 routing.
+    - **Google AI Studio Model**: `gemini-3.1-flash-lite` — used as the summarizing client for the Gmail agent.
     - **Ollama Models**: `liquidai/lfm2.5-1.2b-instruct` handles local domain classification (Stage 1 routing), offline brain chat fallback, and offline fallback Stage 2 tool extraction.
 
 - **Embeddings & Memory**

@@ -178,9 +178,9 @@ class OllamaToolRouter:
         is_explicit_command = re.search(r'\b(play|put on|open|launch|messages?|emails?|search|browser)\b', text_lower)
         
         # Strong domain signals — check these before deferring to LLM
-        has_comm_action = re.search(r'\b(whatsapp|gmail|inbox|calendar|schedule|meeting|appointment|task|email|messages?)\b', text_lower)
-        has_system_action = re.search(r'\b(open|launch|close|kill|folder|file|system)\b', text_lower)
-        has_web_action = re.search(r'\b(search|browser|url|website|google|look\s+up)\b', text_lower)
+        has_comm_action = re.search(r'\b(whatsapp|gmail|inbox|calendars?|schedules?|meetings?|appointments?|tasks?|emails?|messages?)\b', text_lower)
+        has_system_action = re.search(r'\b(open|launch|close|kill|folders?|files?|system)\b', text_lower)
+        has_web_action = re.search(r'\b(search|browser|urls?|websites?|google|look\s+up)\b', text_lower)
 
         if has_comm_action:
             return "communication"
@@ -209,16 +209,16 @@ class OllamaToolRouter:
 
         prompt = (
             "You are ATLAS's domain classifier. Categorize the user's request into exactly one of these domains:\n"
-            "1. chat: General conversation, remembering facts, vision analysis, calculations, time/weather.\n"
-            "2. communication: WhatsApp, email, messages, calendar, scheduling, meetings, reminders, moving/rescheduling events or sessions.\n"
+            "1. chat: Casual conversation, greeting, jokes, personal/identity questions, remembering user preferences, vision analysis.\n"
+            "2. communication: WhatsApp, email, messages, calendar, scheduling, meetings, reminders, tasks, checking inbox.\n"
             "3. system: Desktop apps, files, folders, volume, status, workflows.\n"
-            "4. web: Web browsing, factual search, opening URLs.\n"
-            "5. media: Playing music, Spotify, YouTube, play/pause controls. (Use this for any request starting with 'Play' or 'Put on')\n\n"
+            "4. web: Web browsing, factual search, concept explanations, comparisons, queries that benefit from a Google Search.\n"
+            "5. media: Playing music, Spotify, YouTube, play/pause controls.\n\n"
             "Rules:\n"
                 "- If the user asks to 'play' or 'put on' a song, video, artist, album, or playlist, MUST choose 'media'.\n"
-                "- If the user expresses a preference (like/love) AND asks to play something, the domain is STILL 'media'.\n"
-                "- If the user asks to move, reschedule, or cancel a time-based event or session, MUST choose 'communication'.\n"
-                "- If the user is just making conversation, asking for a joke, or asking a question that doesn't need a specific app, MUST choose 'chat'.\n"
+                "- If the user asks about emails, messages, calendar, meetings, schedules, or tasks, MUST choose 'communication'.\n"
+                "- If the user is asking a factual question, a comparison, a concept definition, or a search query (e.g. 'What is the difference...', 'Who is the prime minister...'), MUST choose 'web'.\n"
+                "- If the user is just making casual conversation, greeting you, or asking a personal/identity question (e.g. 'tell me a joke', 'who are you', 'how are you'), MUST choose 'chat'.\n"
                 "- Output ONLY a JSON object with the key 'domain'. Example: {\"domain\": \"chat\"}\n\n"
             f"User request: {text}"
         )
@@ -614,7 +614,7 @@ class GroqToolRouter(OllamaToolRouter):
                 raise ValueError("No Groq API key provided for GroqToolRouter.")
                 
             from groq import Groq
-            client = Groq(api_key=self.groq_api_key)
+            client = Groq(api_key=self.groq_api_key, max_retries=3)
             
             completion = client.chat.completions.create(
                 model=self.groq_model,

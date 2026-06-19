@@ -325,6 +325,126 @@ class TaskDispatcher:
             TaskDispatcher.finalize_task_flow(core, stop_event)
 
     @staticmethod
+    def process_whatsapp_browser_send(core, original_text, message, send_immediately=False, stop_event=None):
+        try:
+            logger.info(f"WhatsApp browser-mode send started: message='{message}', send_immediately={send_immediately}")
+            wa = core.whatsapp
+            from modules.whatsapp.state import WAState
+            
+            # Step 1: Check manual typing flag or composition box text
+            if getattr(wa, "_user_typed_manually", False):
+                logger.info("User typed manually before ATLAS started typing")
+                wa._user_typed_manually = False
+                core.speaker.speak("You started typing. I'll let you handle this.")
+                wa.context.state = WAState.BROWSER_VISIBLE
+                wa.context.pending_message = None
+                if wa.hud:
+                    wa.hud.clear_pending_action()
+                return
+
+            try:
+                has_text = wa._sync(wa.bridge.get_active_chat_has_text(), timeout=5.0)
+            except Exception:
+                has_text = False
+
+            if has_text:
+                logger.info("Composition box is non-empty before typing")
+                core.speaker.speak("You started typing. I'll let you handle this.")
+                wa.context.state = WAState.BROWSER_VISIBLE
+                wa.context.pending_message = None
+                if wa.hud:
+                    wa.hud.clear_pending_action()
+                return
+
+            wa._user_typed_manually = False
+
+            # Retrieve active chat details
+            active = wa._orchestrator._get_current_chat()
+            chat_id = active.get("id") if active else None
+            contact_name = active.get("name") if active else None
+
+            chat_id = chat_id or wa.context.active_chat_id
+            contact_name = contact_name or wa.context.active_chat_name or "Unknown"
+
+            if not chat_id:
+                core.speaker.speak("No active chat detected in WhatsApp browser.")
+                return
+
+            # Perform the browser typing
+            if not wa.browser_type_message(message):
+                core.speaker.speak("I couldn't find the message box in WhatsApp browser.")
+                if wa.hud:
+                    wa.hud.clear_pending_action()
+                return
+
+            # Check manually typed flag again
+            if getattr(wa, "_user_typed_manually", False):
+                logger.info("User typed manually immediately after/during ATLAS typing")
+                wa._user_typed_manually = False
+                core.speaker.speak("You started typing. I'll let you handle this.")
+                try:
+                    wa.browser_type_message("")
+                except Exception:
+                    pass
+                wa.context.state = WAState.BROWSER_VISIBLE
+                wa.context.pending_message = None
+                if wa.hud:
+                    wa.hud.clear_pending_action()
+                return
+
+            if send_immediately:
+                wa.browser_press_key("Enter")
+                wa.context.state = WAState.IDLE
+                wa.context.pending_message = None
+                if wa.hud:
+                    wa.hud.clear_pending_action()
+                    wa.hud.add_event("whatsapp", "Sent.")
+                wa._update_hud_state()
+                if wa.speaker:
+                    wa.speaker.speak("Sent.")
+                logger.info("WhatsApp browser-mode message sent immediately.")
+            else:
+                wa.context.state = WAState.MESSAGE_PREPARED
+                wa.context.active_chat_id = chat_id
+                wa.context.active_chat_name = contact_name
+                wa.context.pending_message = {
+                    "text": message,
+                    "chat_id": chat_id,
+                    "contact_name": contact_name,
+                    "mode": "browser",
+                }
+                
+                # Start timeout timer
+                wa.start_draft_timeout_timer()
+
+                # Update core active context for voice confirmations
+                core.active_context = {
+                    "task": "whatsapp_browser_send",
+                    "text": original_text,
+                    "data": {"message": message, "chat_id": chat_id, "contact_name": contact_name}
+                }
+
+                # Update HUD pending action
+                if wa.hud:
+                    wa.hud.set_pending_action(
+                        command=original_text,
+                        category="whatsapp",
+                        title="WhatsApp",
+                        preview=f"Message ready for {contact_name}.",
+                        target=contact_name
+                    )
+                wa._update_hud_state()
+                
+                # Speak confirmation
+                if wa.speaker:
+                    wa.speaker.speak(f"Message ready for {contact_name}.")
+
+        except Exception as e:
+            logger.error(f"WhatsApp browser send error: {e}")
+        finally:
+            TaskDispatcher.finalize_task_flow(core, stop_event)
+
+    @staticmethod
     def process_youtube_search_latest(core, channel, stop_event=None):
         try:
             logger.info(f"YouTube search_latest started: channel={channel}")

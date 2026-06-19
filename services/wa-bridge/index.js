@@ -1,10 +1,53 @@
 const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
+
+// ── Patch: Prevent crash on execution context destruction / protocol errors during inject & initialize ──
+const originalInject = Client.prototype.inject;
+Client.prototype.inject = async function (...args) {
+    try {
+        const res = await originalInject.apply(this, args);
+        // ── Race Condition Patch: If already synced, trigger onAppStateHasSyncedEvent immediately ──
+        try {
+            await this.pupPage.evaluate(() => {
+                const socket = window.require('WAWebSocketModel')?.Socket;
+                if (socket && socket.hasSynced) {
+                    window.onAppStateHasSyncedEvent();
+                }
+            });
+        } catch (_) {}
+        return res;
+    } catch (err) {
+        const errMsg = err.message || String(err);
+        console.warn(`[WA Bridge Patch] Suppressed error during inject: ${errMsg}`);
+    }
+};
+
+const originalInitialize = Client.prototype.initialize;
+Client.prototype.initialize = async function (...args) {
+    try {
+        return await originalInitialize.apply(this, args);
+    } catch (err) {
+        console.error(`[WA Bridge Patch] Suppressed error during initialize:`, err);
+    }
+};
+
+// ── Patch: Prevent crash on EBUSY locked files when logging out on Windows ──
+const originalLogout = LocalAuth.prototype.logout;
+LocalAuth.prototype.logout = async function (...args) {
+    try {
+        return await originalLogout.apply(this, args);
+    } catch (err) {
+        const errMsg = err.message || String(err);
+        console.warn(`[WA Bridge Patch] Suppressed error during logout: ${errMsg}`);
+    }
+};
+
 const express = require('express');
 const http = require('http');
 const { WebSocketServer } = require('ws');
 const qrcode = require('qrcode');
 const fs = require('fs');
 const path = require('path');
+
 
 // ── Config ──
 const PORT = process.env.WA_BRIDGE_PORT || 8080;
@@ -75,6 +118,10 @@ const chromeArgs = [
     '--disable-session-crashed-bubble',
     '--hide-crash-restore-bubble',
     '--disable-infobars',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    '--disable-features=CalculateOcclusion',
 ];
 
 const launchOptions = {
@@ -159,6 +206,37 @@ client.on('ready', async () => {
     lastQrDataUrl = null;
     broadcast({ type: 'state', state: sessionState });
     await cleanUpTabs();
+
+    // Inject manual typing listener
+    try {
+        const isExposed = await client.pupPage.evaluate(() => typeof window.onUserTyping !== 'undefined');
+        if (!isExposed) {
+            await client.pupPage.exposeFunction('onUserTyping', () => {
+                console.log('[WA Bridge] User started typing manually');
+                broadcast({ type: 'user_typing', data: {} });
+            });
+        }
+
+        await client.pupPage.evaluateOnNewDocument(() => {
+            document.addEventListener('input', (e) => {
+                const isComposition = e.target.closest('div[contenteditable="true"]');
+                if (isComposition && !window.atlasIsTyping) {
+                    window.onUserTyping();
+                }
+            });
+        });
+
+        await client.pupPage.evaluate(() => {
+            document.addEventListener('input', (e) => {
+                const isComposition = e.target.closest('div[contenteditable="true"]');
+                if (isComposition && !window.atlasIsTyping) {
+                    window.onUserTyping();
+                }
+            });
+        });
+    } catch (e) {
+        console.warn('[WA Bridge] Failed to inject typing listener:', e.message);
+    }
 });
 
 client.on('disconnected', (reason) => {
@@ -502,19 +580,41 @@ app.post('/browser/navigate', async (req, res) => {
 app.post('/browser/type', async (req, res) => {
     try {
         const { text } = req.body;
-        if (!text) return res.status(400).json({ error: 'text required' });
-        const result = await client.pupPage.evaluate((msgText) => {
-            const sel = 'div[contenteditable="true"][data-tab="1"], div[contenteditable="true"][data-tab="0"], div[contenteditable="true"]';
-            const input = document.querySelector(sel);
-            if (!input) return { success: false, error: 'Composition box not found' };
-            input.innerHTML = '';
-            const textNode = document.createTextNode(msgText);
-            input.appendChild(textNode);
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            input.dispatchEvent(new Event('change', { bubbles: true }));
-            return { success: true };
-        }, text);
-        res.json(result);
+        if (text === undefined) return res.status(400).json({ error: 'text required' });
+
+        const page = client.pupPage;
+        const sel = '#main footer div[contenteditable="true"], footer div[contenteditable="true"], [data-testid="conversation-text-input"]';
+        
+        const inputHandle = await page.$(sel);
+        if (!inputHandle) {
+            return res.json({ success: false, error: 'Composition box not found' });
+        }
+
+        await page.evaluate((el) => {
+            if (typeof el.focus === 'function') {
+                el.focus();
+            }
+        }, inputHandle);
+
+        await page.evaluate(() => {
+            window.atlasIsTyping = true;
+        });
+
+        try {
+            await page.evaluate((el, msgText) => {
+                el.innerHTML = '';
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                if (msgText) {
+                    document.execCommand('insertText', false, msgText);
+                }
+            }, inputHandle, text);
+        } finally {
+            await page.evaluate(() => {
+                window.atlasIsTyping = false;
+            });
+        }
+
+        res.json({ success: true });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -525,6 +625,15 @@ app.post('/browser/press-key', async (req, res) => {
     try {
         const { key } = req.body;
         if (!key) return res.status(400).json({ error: 'key required' });
+
+        if (key === 'Enter') {
+            const sel = '#main footer div[contenteditable="true"], footer div[contenteditable="true"], [data-testid="conversation-text-input"]';
+            const inputHandle = await client.pupPage.$(sel);
+            if (inputHandle) {
+                await inputHandle.focus();
+            }
+        }
+
         await client.pupPage.keyboard.press(key);
         res.json({ status: 'pressed', key });
     } catch (e) {
@@ -536,17 +645,35 @@ app.post('/browser/press-key', async (req, res) => {
 app.get('/browser/active-chat', async (_req, res) => {
     try {
         const result = await client.pupPage.evaluate(() => {
-            const privateHeader = document.querySelector('header [data-testid="conversation-info-header"] [title]');
-            if (privateHeader) return { type: 'name', value: privateHeader.getAttribute('title') || privateHeader.textContent };
-            const groupHeader = document.querySelector('header [data-testid="conversation-group-info-header"] [title]');
-            if (groupHeader) return { type: 'name', value: groupHeader.getAttribute('title') || groupHeader.textContent };
+            const headerTitleEl = document.querySelector('header [data-testid="conversation-info-header"] span[dir="auto"], header [data-testid="conversation-group-info-header"] span[dir="auto"]');
+            if (headerTitleEl) {
+                const val = (headerTitleEl.getAttribute('title') || headerTitleEl.textContent || '').trim();
+                if (val) return { type: 'name', value: val };
+            }
             const match = window.location.search.match(/phone=(\d+)/);
             if (match) return { type: 'phone', value: match[1] };
             const activeList = document.querySelector('[data-testid="chat-list"] [aria-selected="true"] [title]');
-            if (activeList) return { type: 'name', value: activeList.getAttribute('title') || activeList.textContent };
+            if (activeList) {
+                const val = (activeList.getAttribute('title') || activeList.textContent || '').trim();
+                if (val) return { type: 'name', value: val };
+            }
             return { type: 'none' };
         });
         res.json(result);
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Check if composition box is non-empty
+app.get('/browser/active-chat-has-text', async (_req, res) => {
+    try {
+        const result = await client.pupPage.evaluate(() => {
+            const sel = '#main footer div[contenteditable="true"], footer div[contenteditable="true"], [data-testid="conversation-text-input"]';
+            const input = document.querySelector(sel);
+            return input ? input.textContent.trim().length > 0 : false;
+        });
+        res.json({ hasText: result });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }

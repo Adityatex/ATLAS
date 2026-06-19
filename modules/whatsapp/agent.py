@@ -41,10 +41,14 @@ class WhatsAppAgent:
         self.hud = hud
         self.brain = brain
         self.speaker = speaker
+        self.core = None
 
         self._bridge_process: Optional[subprocess.Popen] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._loop_thread: Optional[threading.Thread] = None
+
+        self._draft_timeout_timer: Optional[threading.Timer] = None
+        self._user_typed_manually = False
 
         self._resolver = ContactResolver()
         self._notifier = NotificationManager(self)
@@ -94,6 +98,9 @@ class WhatsAppAgent:
 
         # Start a background poller to ensure the window is hidden and subclassed as soon as it appears
         threading.Thread(target=self._subclass_poller_loop, daemon=True, name="wa-subclass-poll").start()
+
+        # Start active chat polling
+        self.start_active_chat_polling()
 
     def stop(self):
         self._polling_running = False
@@ -471,6 +478,8 @@ class WhatsAppAgent:
             await self._handle_state_change(data.get("state"), data.get("reason"))
         elif event_type == "qr":
             await self._handle_qr_event(data.get("data"))
+        elif event_type == "user_typing":
+            await self._handle_user_typing()
 
     async def _handle_incoming_message(self, msg: dict):
         self._notifier.handle_incoming(msg)
@@ -478,6 +487,51 @@ class WhatsAppAgent:
 
     async def _handle_message_create(self, msg: dict):
         self._confirmer.check_ws_confirmation(msg)
+
+    async def _handle_user_typing(self):
+        logger.info("WhatsApp agent received user_typing event")
+        self._user_typed_manually = True
+        if self.context.state == WAState.MESSAGE_PREPARED:
+            self.cancel_draft_timeout_timer()
+            if self.hud:
+                self.hud.clear_pending_action()
+            self.cancel_prepared_message()
+            if self.speaker:
+                self.speaker.speak("You started typing. I'll let you handle this.")
+            if self.core:
+                self.core.active_context = None
+                self.core.pending_input_task = None
+            self._update_hud_state()
+
+    def start_draft_timeout_timer(self):
+        self.cancel_draft_timeout_timer()
+        def on_timeout():
+            if self.context.state == WAState.MESSAGE_PREPARED:
+                logger.info("Draft timeout expired (30s)")
+                try:
+                    self._sync(self.bridge.browser_type(""), timeout=5.0)
+                except Exception:
+                    pass
+                self.context.state = WAState.IDLE
+                self.context.pending_message = None
+                if self.hud:
+                    self.hud.clear_pending_action()
+                    self.hud.add_event("whatsapp", "Message draft timed out. Cleared.")
+                if self.core:
+                    self.core.active_context = None
+                    self.core.pending_input_task = None
+                self._update_hud_state()
+                
+        self._draft_timeout_timer = threading.Timer(30.0, on_timeout)
+        self._draft_timeout_timer.daemon = True
+        self._draft_timeout_timer.start()
+        logger.info("Started 30s draft timeout timer")
+
+    def cancel_draft_timeout_timer(self):
+        if self._draft_timeout_timer:
+            self._draft_timeout_timer.cancel()
+            self._draft_timeout_timer = None
+            logger.info("Cancelled draft timeout timer")
 
     async def _handle_state_change(self, state: str, reason: Optional[str] = None):
         logger.info(f"WA bridge state changed: {state} reason={reason}")
@@ -537,8 +591,16 @@ class WhatsAppAgent:
     def browser_navigate_to_chat(self, chat_id: str):
         self._sync(self.bridge.browser_navigate(chat_id))
 
-    def browser_type_message(self, text: str):
-        self._sync(self.bridge.browser_type(text))
+    def browser_type_message(self, text: str) -> bool:
+        try:
+            res = self._sync(self.bridge.browser_type(text), timeout=30.0)
+            if isinstance(res, dict) and not res.get("success", False):
+                logger.warning(f"Browser typing failed: {res.get('error')}")
+                return False
+            return True
+        except Exception as e:
+            logger.error(f"Browser typing error: {e}")
+            return False
 
     def browser_press_key(self, key: str):
         self._sync(self.bridge.browser_press_key(key))
@@ -626,7 +688,34 @@ class WhatsAppAgent:
     def _polling_loop(self):
         while self._polling_running:
             try:
-                if self.context.state == WAState.BROWSER_VISIBLE:
+                import ctypes
+                from ctypes import wintypes
+                user32 = ctypes.windll.user32
+                hwnd = self._find_whatsapp_hwnd()
+                
+                is_active = False
+                if hwnd and user32.IsWindow(hwnd):
+                    # Check if hidden/offscreen
+                    rect = wintypes.RECT()
+                    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+                    is_hidden_offscreen = rect.left < -1000
+                    
+                    if not user32.IsWindowVisible(hwnd) or is_hidden_offscreen:
+                        if self.context.state in (WAState.BROWSER_VISIBLE, WAState.MESSAGE_PREPARED):
+                            logger.info("WhatsApp window is hidden/offscreen. Setting state to IDLE.")
+                            self.context.state = WAState.IDLE
+                            self.cancel_draft_timeout_timer()
+                            if self.hud:
+                                self.hud.clear_pending_action()
+                    else:
+                        fg = user32.GetForegroundWindow()
+                        if fg == hwnd:
+                            is_active = True
+                            if self.context.state == WAState.IDLE:
+                                logger.info("WhatsApp window detected in foreground. Setting state to BROWSER_VISIBLE.")
+                                self.context.state = WAState.BROWSER_VISIBLE
+                                
+                if is_active or self.context.state in (WAState.BROWSER_VISIBLE, WAState.MESSAGE_PREPARED):
                     self._orchestrator.poll_active_chat()
                 time.sleep(2.0)
             except Exception as e:

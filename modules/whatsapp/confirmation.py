@@ -44,6 +44,7 @@ class ConfirmationManager:
         state = self._agent.context.state
 
         if state == WAState.MESSAGE_PREPARED:
+            self._agent.cancel_draft_timeout_timer()
             return self._agent.confirm_browser_send()
 
         elif state == WAState.HUD_PENDING_CONFIRM:
@@ -56,6 +57,12 @@ class ConfirmationManager:
         state = self._agent.context.state
 
         if state == WAState.MESSAGE_PREPARED:
+            self._agent.cancel_draft_timeout_timer()
+            # Clear browser composition box!
+            try:
+                self._agent._sync(self._agent.bridge.browser_type(""), timeout=5.0)
+            except Exception:
+                pass
             self._agent.cancel_prepared_message()
             if self._agent.speaker:
                 self._agent.speaker.speak("Cancelled.")
@@ -84,6 +91,18 @@ class ConfirmationManager:
             return False
 
         logger.info("WS detected manual send (physical click)")
+        self._agent.cancel_draft_timeout_timer()
         self._agent.context.state = WAState.IDLE
         self._agent.context.pending_message = None
+        
+        # Clear core active context!
+        if self._agent.core:
+            self._agent.core.active_context = None
+            self._agent.core.pending_input_task = None
+            
+        # Update HUD: "Sent."
+        if self._agent.hud:
+            self._agent.hud.clear_pending_action()
+            self._agent.hud.add_event("whatsapp", "Sent.")
+        self._agent._update_hud_state()
         return True

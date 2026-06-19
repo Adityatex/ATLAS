@@ -329,6 +329,72 @@ class AtlasCore:
             orig_text = ctx.get("text")
             orig_data = ctx.get("data")
 
+            if task_type == "whatsapp_browser_send":
+                is_rejection = self._is_rejection(cleaned) or self.whatsapp.handle_cancel(cleaned)
+                is_confirmation = self._is_confirmation(cleaned) or self.whatsapp.handle_confirm(cleaned)
+                if is_rejection:
+                    try:
+                        self.whatsapp.browser_type_message("")
+                    except Exception:
+                        pass
+                    self.whatsapp.cancel_prepared_message()
+                    self.whatsapp.cancel_draft_timeout_timer()
+                    self.speaker.speak("Cancelled.")
+                    self.hud.clear_pending_action()
+                    self.wake_engine.resume()
+                elif is_confirmation:
+                    self.whatsapp.cancel_draft_timeout_timer()
+                    self.whatsapp.confirm_browser_send()
+                    self.wake_engine.resume()
+                else:
+                    self.speaker.speak("Did you want to send it or cancel?")
+                    self.active_context = ctx
+                    self._start_followup_listening()
+                return
+
+            elif task_type == "whatsapp_disambiguate":
+                alts = orig_data["alternatives"]
+                message = orig_data["message"]
+                send_immediately = orig_data.get("send_immediately", False)
+                
+                matched_contact = None
+                normalized_input = cleaned.lower()
+                for alt in alts:
+                    alt_name = (alt.get("name") or "").lower()
+                    alt_push = (alt.get("pushname") or "").lower()
+                    alt_short = (alt.get("shortName") or "").lower()
+                    if normalized_input in alt_name or alt_name in normalized_input or normalized_input in alt_push or normalized_input in alt_short:
+                        matched_contact = alt
+                        break
+                        
+                if matched_contact:
+                    self._proceed_with_resolved_contact(matched_contact, message, send_immediately)
+                else:
+                    if self._is_rejection(cleaned) or cleaned.lower() in {"neither", "cancel", "none"}:
+                        self.speaker.speak("Cancelled.")
+                        self.hud.clear_pending_action()
+                        self.wake_engine.resume()
+                    else:
+                        alt_names = [c.get("name") or c.get("pushname") or "Unknown" for c in alts]
+                        msg_tts = f"I didn't catch that. Did you mean {' or '.join(alt_names)}?"
+                        self.speaker.speak(msg_tts)
+                        self.active_context = ctx
+                        self._start_followup_listening()
+                return
+
+            elif task_type == "whatsapp_fuzzy_confirm":
+                contact = orig_data["contact"]
+                message = orig_data["message"]
+                send_immediately = orig_data.get("send_immediately", False)
+                
+                if self._is_confirmation(cleaned) or self.whatsapp.handle_confirm(cleaned):
+                    self._proceed_with_resolved_contact(contact, message, send_immediately)
+                else:
+                    self.speaker.speak("Cancelled.")
+                    self.hud.clear_pending_action()
+                    self.wake_engine.resume()
+                return
+
             # Hot mic has its own refined routing — handle before generic rejection
             if task_type == "youtube_hot_mic":
                 logger.info(f"Routing YouTube hot-mic follow-up: '{cleaned}'")
@@ -433,9 +499,254 @@ class AtlasCore:
             if action == "whatsapp_send":
                 data["message"] = cleaned
                 self._start_task(self._process_desktop_task, task_text, data_override=data)
+            elif action == "whatsapp_send_browser":
+                self._start_task(TaskDispatcher.process_whatsapp_browser_send, self, task_text, cleaned)
+            elif action == "whatsapp_send_browser_message":
+                chat_id = data.get("chat_id")
+                contact_name = data.get("contact_name")
+                send_immediately = data.get("send_immediately", False)
+                
+                current_chat = self.whatsapp._orchestrator._get_current_chat()
+                active_id = current_chat.get("id") if current_chat else None
+                if not active_id:
+                    active_id = self.whatsapp.context.active_chat_id
+                
+                if active_id != chat_id:
+                    self.whatsapp.browser_navigate_to_chat(chat_id)
+                    
+                self.whatsapp.context.active_chat_id = chat_id
+                self.whatsapp.context.active_chat_name = contact_name
+                
+                self._start_task(TaskDispatcher.process_whatsapp_browser_send, self, task_text, cleaned, send_immediately=send_immediately)
             return
 
+        from modules.whatsapp.state import WAState
+        if self.whatsapp.is_initialized and self.whatsapp.context.state in (WAState.BROWSER_VISIBLE, WAState.MESSAGE_PREPARED):
+            msg, recipient = self._extract_whatsapp_message(cleaned)
+            if msg is not None:
+                send_immediately = False
+                compound_match = re.search(r"(?i)\s+and\s+send\s+it\s*[.!?]*$", cleaned)
+                if compound_match:
+                    send_immediately = True
+                
+                if recipient:
+                    self._start_task(self._process_whatsapp_browser_send_override, cleaned, recipient, msg, send_immediately=send_immediately)
+                else:
+                    if msg == "":
+                        self.speaker.speak("What would you like to say?")
+                        self.pending_input_task = (cleaned, "whatsapp_send_browser", {"recipient": ""})
+                        self._start_followup_listening()
+                    else:
+                        self._start_task(TaskDispatcher.process_whatsapp_browser_send, self, cleaned, msg, send_immediately=send_immediately)
+                return
+
         self._start_task(self._process_pipeline, cleaned, source=source)
+
+    def _extract_whatsapp_message(self, text):
+        cleaned = text.strip()
+        
+        m = re.match(
+            r"^(?:send a message to|send message to|text|message|tell)\s+(.+?)\s+(?:that|saying|says)\s+(.+)$",
+            cleaned,
+            re.IGNORECASE
+        )
+        if m:
+            return m.group(2).strip(), m.group(1).strip()
+            
+        m = re.match(
+            r"^(?:send a message to|send message to|text|message|tell)\s+(.+?)\s*:\s*(.+)$",
+            cleaned,
+            re.IGNORECASE
+        )
+        if m:
+            return m.group(2).strip(), m.group(1).strip()
+            
+        m = re.match(
+            r"^send\s+(.+?)\s+(?:a message|messages)\s+(?:that|saying|says)\s+(.+)$",
+            cleaned,
+            re.IGNORECASE
+        )
+        if m:
+            return m.group(2).strip(), m.group(1).strip()
+            
+        m = re.match(
+            r"^send\s+(.+?)\s+(?:a message|messages)\s*:\s*(.+)$",
+            cleaned,
+            re.IGNORECASE
+        )
+        if m:
+            return m.group(2).strip(), m.group(1).strip()
+            
+        m = re.match(
+            r"^(?:send a message to|send message to|text|message|tell)\s+(.+)$",
+            cleaned,
+            re.IGNORECASE
+        )
+        if m:
+            return "", m.group(1).strip()
+            
+        m = re.match(
+            r"^send\s+(.+?)\s+(?:a message|messages)$",
+            cleaned,
+            re.IGNORECASE
+        )
+        if m:
+            return "", m.group(1).strip()
+            
+        m = re.match(
+            r"^(?:send a message|send message|text|tell him|tell her|say)\s+(?:that|saying|says)\s+(.+)$",
+            cleaned,
+            re.IGNORECASE
+        )
+        if m:
+            return m.group(1).strip(), None
+            
+        m = re.match(
+            r"^(?:send|type|say)\s+(.+)$",
+            cleaned,
+            re.IGNORECASE
+        )
+        if m:
+            msg = m.group(1).strip()
+            msg_lower = msg.lower()
+            if not msg_lower.startswith(("email", "it", "the email", "to the desktop")):
+                return msg, None
+                
+        return None, None
+
+    def _process_whatsapp_browser_send_override(self, original_text, recipient, message, send_immediately=False, stop_event=None):
+        try:
+            logger.info(f"WhatsApp override start: recipient='{recipient}', message='{message}'")
+            
+            clean_recipient = recipient.strip()
+            clean_query = re.sub(r"(?i)^(the group|group|someone named like|someone named)\s+", "", clean_recipient).strip()
+            
+            if re.match(r"^\+?\d+$", clean_query.replace(" ", "")):
+                digits = re.sub(r"\D", "", clean_query)
+                resolved_id = f"{digits}@c.us"
+                contact = {"id": resolved_id, "name": clean_query}
+                self._proceed_with_resolved_contact(contact, message, send_immediately)
+                return
+
+            cached_contacts = self.whatsapp.get_cached_contacts()
+            matching_contacts = []
+            query_words = clean_query.lower().split()
+            if query_words:
+                for c in cached_contacts:
+                    c_name = (c.get("name") or c.get("pushname") or "").lower()
+                    c_words = c_name.split()
+                    match = True
+                    for q_word in query_words:
+                        word_match = False
+                        for c_word in c_words:
+                            if c_word.startswith(q_word) or q_word in c_word:
+                                word_match = True
+                                break
+                        if not word_match:
+                            match = False
+                            break
+                    if match:
+                        matching_contacts.append(c)
+
+            if len(matching_contacts) > 1:
+                status = "disambiguate"
+                alts = matching_contacts
+                contact = None
+            elif len(matching_contacts) == 1:
+                status = "found"
+                contact = matching_contacts[0]
+                alts = []
+            else:
+                resolved = self.whatsapp.resolve_contact(clean_query)
+                status = resolved.get("status", "none")
+                contact = resolved.get("contact")
+                alts = resolved.get("alternatives", [])
+
+            if status == "found":
+                is_fuzzy_request = "someone named like" in recipient.lower()
+                
+                if is_fuzzy_request:
+                    contact_name = contact.get("name") or contact.get("pushname") or "Unknown"
+                    self.speaker.speak(f"Did you mean {contact_name}?")
+                    self.active_context = {
+                        "task": "whatsapp_fuzzy_confirm",
+                        "text": original_text,
+                        "data": {
+                            "contact": contact,
+                            "message": message,
+                            "send_immediately": send_immediately
+                        }
+                    }
+                    self._start_followup_listening()
+                else:
+                    self._proceed_with_resolved_contact(contact, message, send_immediately)
+                    
+            elif status == "disambiguate":
+                alt_names = [c.get("name") or c.get("pushname") or "Unknown" for c in alts]
+                if len(alt_names) == 2:
+                    msg_tts = f"I found two {clean_query}s. Did you mean {alt_names[0]} or {alt_names[1]}?"
+                else:
+                    msg_tts = f"I found {len(alts)} matching contacts. Did you mean {', '.join(alt_names[:-1])} or {alt_names[-1]}?"
+                
+                self.speaker.speak(msg_tts)
+                self.active_context = {
+                    "task": "whatsapp_disambiguate",
+                    "text": original_text,
+                    "data": {
+                        "alternatives": alts,
+                        "message": message,
+                        "send_immediately": send_immediately
+                    }
+                }
+                self._start_followup_listening()
+                
+            else:
+                self.speaker.speak(f"I couldn't find anyone named {clean_query} in your contacts.")
+                self.hud.clear_pending_action()
+                
+        except Exception as e:
+            logger.error(f"Error in whatsapp browser override send: {e}")
+            self.speaker.speak("I ran into an error trying to find that contact.")
+        finally:
+            if not self.active_context and not self.pending_input_task:
+                TaskDispatcher.finalize_task_flow(self, stop_event)
+
+    def _proceed_with_resolved_contact(self, contact, message, send_immediately):
+        contact_id = contact["id"]
+        contact_name = contact.get("name") or contact.get("pushname") or "Unknown"
+        
+        if not message:
+            self.speaker.speak("What would you like to say?")
+            self.pending_input_task = (
+                f"Send message to {contact_name}",
+                "whatsapp_send_browser_message",
+                {
+                    "chat_id": contact_id,
+                    "contact_name": contact_name,
+                    "send_immediately": send_immediately
+                }
+            )
+            self._start_followup_listening()
+            return
+
+        current_chat = self.whatsapp._orchestrator._get_current_chat()
+        active_id = current_chat.get("id") if current_chat else None
+        if not active_id:
+            active_id = self.whatsapp.context.active_chat_id
+            
+        if active_id != contact_id:
+            self.whatsapp.browser_navigate_to_chat(contact_id)
+            
+        self.whatsapp.context.active_chat_id = contact_id
+        self.whatsapp.context.active_chat_name = contact_name
+        
+        self._start_task(
+            TaskDispatcher.process_whatsapp_browser_send,
+            self,
+            f"Send message to {contact_name}",
+            message,
+            send_immediately=send_immediately
+        )
 
     def _trigger_followup_if_needed(self):
         if self.active_context or self.pending_input_task:
@@ -504,8 +815,18 @@ class AtlasCore:
     def _start_task(self, func, *args, **kwargs):
         self._abort_current_task()
         self.task_stop_event.clear()
-        self.task_thread = threading.Thread(target=func, args=args, kwargs={**kwargs, 'stop_event': self.task_stop_event} if 'stop_event' in func.__code__.co_varnames else kwargs)
-        self.task_thread.start()
+        
+        is_testing = (self.__class__.__name__ in ("TestingCore", "MockCore") or os.environ.get("ATLAS_TESTING") == "true")
+        
+        target_func = func
+        func_args = args
+        func_kwargs = {**kwargs, 'stop_event': self.task_stop_event} if 'stop_event' in func.__code__.co_varnames else kwargs
+        
+        if is_testing:
+            target_func(*func_args, **func_kwargs)
+        else:
+            self.task_thread = threading.Thread(target=target_func, args=func_args, kwargs=func_kwargs)
+            self.task_thread.start()
 
     def _abort_current_task(self):
         self._cancel_confirm_timer()

@@ -134,18 +134,25 @@ class ReplyOrchestrator:
             return None
 
         current_id = result.get("id") if result else None
+        current_name = result.get("name") if result else None
+        
         previous_id = self._last_active_chat_id
+        previous_name = self._agent.context.active_chat_name
 
-        if current_id and current_id != previous_id:
+        if (current_id and current_id != previous_id) or (current_name and current_name != previous_name):
             # User switched chats
             if self._agent.context.state == WAState.MESSAGE_PREPARED:
+                self._agent.cancel_draft_timeout_timer()
                 self.cancel_prepared_message()
+                if self._agent.core:
+                    self._agent.core.active_context = None
+                    self._agent.core.pending_input_task = None
                 if self._agent.speaker:
-                    self._agent.speaker.speak("I cleared the prepared message since you switched chats.")
+                    self._agent.speaker.speak("You switched chats. Please repeat your message.")
 
             self._agent.context.active_chat_id = current_id
-            self._agent.context.active_chat_name = result.get("name", "Unknown")
-            logger.info(f"Active chat changed: {result.get('name', current_id)}")
+            self._agent.context.active_chat_name = current_name
+            logger.info(f"Active chat changed: {current_name} (id={current_id})")
 
         self._last_active_chat_id = current_id
         return result
