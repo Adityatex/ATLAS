@@ -48,6 +48,12 @@
             </div>
 
             <div class="bridge-right">
+                <div class="status-chip disconnected" id="wa-status-chip" title="WhatsApp Connection">
+                    <span class="chip-dot"></span> WA
+                </div>
+                <div class="status-chip disconnected" id="browser-status-chip" title="Browser Agent Status">
+                    <span class="chip-dot"></span> BROWSER
+                </div>
                 <div class="system-icons">
                     <button class="sys-icon" id="focus-toggle" title="Toggle Focus Mode"><i data-lucide="eye"></i></button>
                     <button class="sys-icon" id="mic-pill" title="Microphone"><i data-lucide="mic"></i></button>
@@ -189,38 +195,160 @@
                     </section>
             </aside>
 
-            <!-- CENTRAL CORE ASSEMBLY -->
-            <section class="central-core">
-                <div class="welcome-label">
-                    <h2 id="greeting">HELLO, ADITYA</h2>
-                    <p id="connection-label">HOW CAN I HELP YOU TODAY?</p>
-                </div>
-
-                <div class="main-lens-assembly">
-                    <div class="lens-rings">
-                        <div class="lens-ring r1"></div>
-                        <div class="lens-ring r2"></div>
-                        <div class="lens-ring r3"></div>
-                        <div class="lens-ring r4"></div>
+            <!-- CENTRAL WORKSPACE PANELS -->
+            <section class="central-workspace">
+                <!-- Tab 1: Home (Original Central Core) -->
+                <div id="view-home" class="workspace-view active">
+                    <div class="welcome-label">
+                        <h2 id="greeting">HELLO, ADITYA</h2>
+                        <p id="connection-label">HOW CAN I HELP YOU TODAY?</p>
                     </div>
-                    <div class="lens-content">
-                        <h1 class="atlas-text">ATLAS</h1>
-                        <span id="reactor-status" class="online-status">ONLINE</span>
-                        <div class="audio-visualizer" id="top-wave">
-                            <div class="v-bar"></div><div class="v-bar"></div><div class="v-bar"></div>
-                            <div class="v-bar"></div><div class="v-bar"></div><div class="v-bar"></div>
-                            <div class="v-bar"></div><div class="v-bar"></div><div class="v-bar"></div>
+
+                    <div class="main-lens-assembly">
+                        <div class="lens-rings">
+                            <div class="lens-ring r1"></div>
+                            <div class="lens-ring r2"></div>
+                            <div class="lens-ring r3"></div>
+                            <div class="lens-ring r4"></div>
+                        </div>
+                        <div class="lens-content">
+                            <h1 class="atlas-text">ATLAS</h1>
+                            <span id="reactor-status" class="online-status">ONLINE</span>
+                            <div class="audio-visualizer" id="top-wave">
+                                <div class="v-bar"></div><div class="v-bar"></div><div class="v-bar"></div>
+                                <div class="v-bar"></div><div class="v-bar"></div><div class="v-bar"></div>
+                                <div class="v-bar"></div><div class="v-bar"></div><div class="v-bar"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="analyzing-tag">ANALYZING...</div>
+
+                    <div class="bottom-command-bar" id="command-core">
+                        <div class="cmd-inner">
+                            <button class="cmd-mic" id="mic-toggle"><i data-lucide="mic"></i></button>
+                            <input type="text" id="chat-input" placeholder="COMMAND ADITYA..." autocomplete="off">
+                            <button class="cmd-send" id="send-button"><i data-lucide="send"></i></button>
                         </div>
                     </div>
                 </div>
 
-                <div class="analyzing-tag">ANALYZING...</div>
+                <!-- Tab 2: WhatsApp History Panel (Widget 2 history inbox) -->
+                <div id="view-chat" class="workspace-view">
+                    <div class="view-header">
+                        <h2>WHATSAPP HISTORY & INBOX</h2>
+                    </div>
+                    <div class="wa-inbox-container">
+                        <div class="wa-inbox-left">
+                            <h3 class="title" style="font-size: 11px; opacity: 0.6; letter-spacing: 1px; font-family: var(--font-logo);">UNREAD MESSAGES</h3>
+                            <div id="wa-inbox-unread-list" class="wa-inbox-list">
+                                <!-- Dynamic notifications history -->
+                            </div>
+                        </div>
+                        <div class="wa-inbox-right">
+                            <h3 class="title" style="font-size: 11px; opacity: 0.6; letter-spacing: 1px; font-family: var(--font-logo);">ACTIVE CHAT PREVIEW</h3>
+                            <div class="wa-chat-preview-card">
+                                <div class="preview-meta">
+                                    <span class="preview-contact" id="inbox-active-contact">—</span>
+                                    <span class="preview-status" id="inbox-active-chat-id">No active chat</span>
+                                </div>
+                                <div class="preview-text" id="inbox-last-message">Select a contact to view message history.</div>
+                            </div>
+                            <div class="wa-quick-reply-box">
+                                <input type="text" id="wa-inbox-reply-input" placeholder="Type a quick reply to this contact...">
+                                <button id="wa-inbox-reply-send"><i data-lucide="send"></i></button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
 
-                <div class="bottom-command-bar" id="command-core">
-                    <div class="cmd-inner">
-                        <button class="cmd-mic" id="mic-toggle"><i data-lucide="mic"></i></button>
-                        <input type="text" id="chat-input" placeholder="COMMAND ADITYA..." autocomplete="off">
-                        <button class="cmd-send" id="send-button"><i data-lucide="send"></i></button>
+                <!-- Tab 3: Vision Console -->
+                <div id="view-vision" class="workspace-view">
+                    <div class="view-header">
+                        <h2>VISION CONSOLE</h2>
+                    </div>
+                    <div class="vision-large-viewport">
+                        <div id="vision-large-feed" class="viewport-large">
+                            <div class="scanline-fx"></div>
+                            <div id="vision-large-msg" class="no-signal">NO SIGNAL</div>
+                        </div>
+                        <p class="caption-text" id="vision-large-summary">Awaiting screen context capture.</p>
+                    </div>
+                </div>
+
+                <!-- Tab 4: Browser Agent -->
+                <div id="view-agent" class="workspace-view">
+                    <div class="view-header">
+                        <h2>BROWSER AGENT SESSION</h2>
+                    </div>
+                    <div class="agent-activity-card" style="display: flex; flex-direction: column; gap: 15px;">
+                        <div class="settings-card" style="background: rgba(15, 25, 35, 0.4); border: 1px solid var(--panel-border); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 10px;">
+                            <div class="activity-row" style="display: flex; justify-content: space-between; font-size: 13px;">
+                                <span class="label" style="opacity: 0.6;">Status:</span>
+                                <span id="agent-status-text" class="status-val text-idle" style="color: var(--accent-cyan); font-weight: 700; text-transform: uppercase;">Idle</span>
+                            </div>
+                            <div class="activity-row" style="display: flex; justify-content: space-between; font-size: 13px;">
+                                <span class="label" style="opacity: 0.6;">Target / Goal:</span>
+                                <span id="agent-target-text" class="status-val">—</span>
+                            </div>
+                            <div class="activity-row" style="display: flex; justify-content: space-between; font-size: 13px;">
+                                <span class="label" style="opacity: 0.6;">Recent Result:</span>
+                                <span id="agent-result-text" class="status-val">—</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Tab 5: Tasks Workspace -->
+                <div id="view-auto" class="workspace-view">
+                    <div class="view-header">
+                        <h2>MISSION WORKSPACE & TASKS</h2>
+                    </div>
+                    <div class="tasks-workspace-container" style="display: flex; flex-direction: column; gap: 15px;">
+                        <div class="task-active-card" style="display: flex; justify-content: space-between; align-items: center; background: rgba(15, 25, 35, 0.4); border: 1px solid var(--panel-border); border-radius: 16px; padding: 16px;">
+                            <div class="task-left">
+                                <h3 id="tasks-title">Vision Task</h3>
+                                <p id="tasks-subtext">What's in front of me?</p>
+                            </div>
+                            <div class="task-right">
+                                <div class="task-progress-ring-large" id="tasks-progress-large" style="--value: 100">
+                                    <span id="tasks-percent-large" style="font-family: var(--font-logo); font-size: 16px; font-weight: 700; color: var(--accent-cyan);">100%</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Tab 6: System Log Workspace -->
+                <div id="view-system" class="workspace-view">
+                    <div class="view-header">
+                        <h2>SYSTEM LOG & DIAGNOSTICS</h2>
+                    </div>
+                    <div class="system-logs-container">
+                        <div class="log-column">
+                            <h3 class="title" style="font-size: 11px; opacity: 0.6; letter-spacing: 1px; font-family: var(--font-logo);">RECENT EVENTS</h3>
+                            <div id="system-events-log" class="logs-list"></div>
+                        </div>
+                        <div class="log-column">
+                            <h3 class="title" style="font-size: 11px; opacity: 0.6; letter-spacing: 1px; font-family: var(--font-logo);">MEMORY NOTES</h3>
+                            <div id="system-memory-log" class="logs-list"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Tab 7: Configuration Workspace -->
+                <div id="view-config" class="workspace-view">
+                    <div class="view-header">
+                        <h2>SETTINGS & CONFIGURATION</h2>
+                    </div>
+                    <div class="settings-grid" style="display: grid; grid-template-columns: 1fr; gap: 15px;">
+                        <div class="settings-card" style="background: rgba(15, 25, 35, 0.4); border: 1px solid var(--panel-border); border-radius: 16px; padding: 16px;">
+                            <h3 class="title" style="font-size: 12px; color: var(--accent-cyan); margin-bottom: 12px; font-family: var(--font-logo);">PERSONA SETTINGS</h3>
+                            <div class="setting-row" style="display: flex; justify-content: space-between; font-size: 13px;">
+                                <span class="label" style="opacity: 0.6;">Current Persona:</span>
+                                <span id="current-persona-val" class="value" style="color: var(--accent-cyan); font-weight: 700; text-transform: uppercase;">Butler</span>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </section>
@@ -392,6 +520,19 @@
                     <button id="email-discard" class="card-btn discard-btn"><i data-lucide="trash-2"></i> Discard</button>
                 </footer>
             </div>
+            <!-- Bottom Status Strip -->
+            <footer class="bottom-strip">
+                <div class="strip-item">
+                    <span>System: </span><span class="highlight" id="strip-cpu">CPU 0%</span>
+                    <span> | </span><span class="highlight" id="strip-ram">RAM 0%</span>
+                </div>
+                <div class="strip-item">
+                    <span>Voice engine: </span><span class="highlight" id="strip-voice-status">Idle</span>
+                </div>
+                <div class="strip-item">
+                    <span>Sync Status: </span><span class="highlight" id="strip-sync-port">PORT 8765</span>
+                </div>
+            </footer>
         </div>
     </div>
 </body>

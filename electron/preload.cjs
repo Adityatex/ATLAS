@@ -21,4 +21,11 @@ contextBridge.exposeInMainWorld('atlasHud', {
     ipcRenderer.on('hud:summon', listener);
     return () => ipcRenderer.removeListener('hud:summon', listener);
   },
+  // Orb specific IPC
+  moveOrb: (x, y) => ipcRenderer.invoke('orb:move', x, y),
+  resizeOrb: (w, h, anchor) => ipcRenderer.invoke('orb:resize', w, h, anchor),
+  setOrbIgnoreMouse: (ignore) => ipcRenderer.invoke('orb:set-ignore-mouse', ignore),
+  openHud: () => ipcRenderer.invoke('hud:summon'),
+  sendWhatsappReply: (chatId, text, tone) => ipcRenderer.invoke('hud:whatsapp-reply', chatId, text, tone)
 });
+

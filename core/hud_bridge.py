@@ -306,6 +306,24 @@ class HudBridge:
                             self.bridge._core.commit_active_email_session_action(action, instruction)
                         self._send_json(self.bridge._get_state())
 
+                    elif parsed.path == "/api/whatsapp/reply":
+                        chat_id = body.get("chatId")
+                        text = body.get("text")
+                        
+                        if hasattr(self.bridge._core, "whatsapp") and self.bridge._core.whatsapp.is_initialized:
+                            def send_wa_msg():
+                                try:
+                                    if chat_id and ("@c.us" in chat_id or "@g.us" in chat_id):
+                                        self.bridge._core.whatsapp.send_to_chat(chat_id, text)
+                                    else:
+                                        self.bridge._core.whatsapp.send_message_to_contact(chat_id, text)
+                                except Exception as ex:
+                                    logger.error(f"Error sending WhatsApp reply via HTTP API: {ex}")
+                            threading.Thread(target=send_wa_msg, daemon=True).start()
+                            self.bridge.add_event("whatsapp", f"Sending reply to {chat_id}")
+                            
+                        self._send_json(self.bridge._get_state())
+
                     else:
                         self._send_json({"error": "Not found"}, 404)
 

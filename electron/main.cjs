@@ -16,6 +16,7 @@ const BACKEND_PORT = Number(process.env.ATLAS_HUD_PORT || 8765);
 const BACKEND_BASE = `http://${BACKEND_HOST}:${BACKEND_PORT}`;
 
 let mainWindow;
+let orbWindow;
 let pollTimer;
 let lastConnected = false;
 let clickThrough = false;
@@ -88,6 +89,9 @@ function sendState(state) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('hud:state', state);
   }
+  if (orbWindow && !orbWindow.isDestroyed()) {
+    orbWindow.webContents.send('hud:state', state);
+  }
 }
 
 async function syncState() {
@@ -131,6 +135,69 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
   mainWindow.on('closed', () => {
     mainWindow = null;
+  });
+}
+
+const fs = require('fs');
+
+function getPositionPath() {
+  return path.join(app.getPath('userData'), 'orb-position.json');
+}
+
+function loadOrbPosition() {
+  try {
+    const p = getPositionPath();
+    if (fs.existsSync(p)) {
+      return JSON.parse(fs.readFileSync(p, 'utf8'));
+    }
+  } catch (e) {
+    // Ignore error
+  }
+  return null;
+}
+
+function saveOrbPosition(pos) {
+  try {
+    fs.writeFileSync(getPositionPath(), JSON.stringify(pos), 'utf8');
+  } catch (e) {
+    // Ignore error
+  }
+}
+
+function createOrbWindow() {
+  const pos = loadOrbPosition() || (() => {
+    const primaryDisplay = screen.getPrimaryDisplay();
+    const { width, height } = primaryDisplay.workArea;
+    return { x: width - 150, y: height - 150 };
+  })();
+
+  orbWindow = new BrowserWindow({
+    width: 120,
+    height: 120,
+    x: pos.x,
+    y: pos.y,
+    transparent: true,
+    frame: false,
+    alwaysOnTop: true,
+    resizable: false,
+    movable: true,
+    skipTaskbar: true,
+    title: 'ATLAS Orb',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      enableRemoteModule: false,
+    },
+  });
+
+  orbWindow.removeMenu();
+  orbWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  orbWindow.setAlwaysOnTop(true, 'screen-saver');
+  orbWindow.loadFile(path.join(__dirname, 'orb.html'));
+  orbWindow.on('closed', () => {
+    orbWindow = null;
   });
 }
 
@@ -239,7 +306,56 @@ app.whenReady().then(() => {
     }
   });
 
+  ipcMain.handle('orb:move', (_event, x, y) => {
+    if (orbWindow && !orbWindow.isDestroyed()) {
+      orbWindow.setPosition(Math.round(x), Math.round(y));
+      saveOrbPosition({ x: Math.round(x), y: Math.round(y) });
+    }
+    return { x, y };
+  });
+
+  ipcMain.handle('orb:resize', (_event, width, height, anchor = 'bottom-right') => {
+    if (!orbWindow || orbWindow.isDestroyed()) return;
+    const [currentX, currentY] = orbWindow.getPosition();
+    const [currentW, currentH] = orbWindow.getSize();
+    
+    let newX = currentX;
+    let newY = currentY;
+    
+    if (anchor === 'bottom-right') {
+      newX = currentX + currentW - width;
+      newY = currentY + currentH - height;
+    } else if (anchor === 'center') {
+      newX = currentX + (currentW - width) / 2;
+      newY = currentY + (currentH - height) / 2;
+    }
+    
+    orbWindow.setBounds({
+      x: Math.round(newX),
+      y: Math.round(newY),
+      width: Math.round(width),
+      height: Math.round(height)
+    });
+    return { width, height };
+  });
+
+  ipcMain.handle('orb:set-ignore-mouse', (_event, ignore) => {
+    if (orbWindow && !orbWindow.isDestroyed()) {
+      orbWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+    }
+    return { ignore };
+  });
+
+  ipcMain.handle('hud:whatsapp-reply', async (_event, { chatId, text, tone }) => {
+    try {
+      return await requestJson('POST', '/api/whatsapp/reply', { chatId, text, tone });
+    } catch (error) {
+      return defaultState('disconnected');
+    }
+  });
+
   createWindow();
+  createOrbWindow();
   globalShortcut.register('Control+Shift+Space', summonHud);
   syncState();
   pollTimer = setInterval(syncState, 500);
@@ -247,6 +363,7 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
+      createOrbWindow();
     }
   });
 });

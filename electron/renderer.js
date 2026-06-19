@@ -54,6 +54,10 @@ function setMode(mode) {
   document.querySelectorAll('.nav-item').forEach((item) => {
     item.classList.toggle('active', item.dataset.modeButton === mode);
   });
+  // Toggle workspace views
+  document.querySelectorAll('.workspace-view').forEach((view) => {
+    view.classList.toggle('active', view.id === `view-${mode}`);
+  });
 }
 
 async function setDormant(dormant) {
@@ -346,6 +350,121 @@ function renderEmailSession(nextState) {
   }
 }
 
+function renderStatusChips(nextState) {
+  const wa = nextState.whatsapp || {};
+  const waChip = $('wa-status-chip');
+  if (waChip) {
+    const status = wa.status || 'disconnected';
+    waChip.className = `status-chip ${status === 'connected' ? 'connected' : status === 'qr' ? 'qr_required' : 'disconnected'}`;
+    const dot = waChip.querySelector('.chip-dot');
+    if (dot) {
+      dot.style.background = status === 'connected' ? 'var(--success-green)' : status === 'qr' ? '#ffaa00' : 'var(--danger-red)';
+    }
+  }
+
+  const browser = nextState.browser || {};
+  const browserChip = $('browser-status-chip');
+  if (browserChip) {
+    const bStatus = browser.status || 'disconnected';
+    const isConn = nextState.connection?.status === 'connected';
+    const finalStatus = isConn ? (bStatus === 'executing' ? 'initializing' : 'connected') : 'disconnected';
+    browserChip.className = `status-chip ${finalStatus}`;
+  }
+}
+
+function renderLargeVision(nextState) {
+  const vision = nextState.vision || {};
+  const largeFeed = $('vision-large-feed');
+  const largeMsg = $('vision-large-msg');
+  if (largeFeed) {
+    const frame = vision.frame;
+    largeFeed.style.backgroundImage = frame ? `url("${frame}")` : '';
+    if (largeMsg) largeMsg.style.display = frame ? 'none' : 'block';
+    setText('vision-large-summary', vision.summary || 'Awaiting visual capture.');
+  }
+}
+
+function renderAgentWorkspace(nextState) {
+  const browser = nextState.browser || {};
+  setText('agent-status-text', browser.status || 'idle');
+  setText('agent-target-text', browser.target || 'No active target');
+  setText('agent-result-text', browser.result || 'No recent actions');
+}
+
+function renderTasksWorkspace(nextState) {
+  const pending = nextState.pendingAction;
+  const card = nextState.current_task || {};
+  setText('tasks-title', pending?.title || card.name || 'Idle');
+  setText('tasks-subtext', pending?.preview || card.subtext || 'No tasks active.');
+  
+  const tasksPercent = $('tasks-percent-large');
+  if (tasksPercent) {
+    const progress = clamp(card.progress ?? (pending ? 62 : 0));
+    tasksPercent.textContent = `${progress}%`;
+  }
+}
+
+function renderSystemWorkspace(nextState) {
+  const recentEvents = nextState.recentEvents || [];
+  const eventsLog = $('system-events-log');
+  if (eventsLog) {
+    eventsLog.innerHTML = recentEvents.map(ev => `
+      <div class="log-item">
+        <span class="time">[${ev.time || '00:00'}]</span>
+        <span class="text">${escapeHtml(ev.description || ev.type)}</span>
+      </div>
+    `).join('') || '<div style="opacity:0.5; padding:10px;">No recent events.</div>';
+  }
+  
+  const memoryNotes = nextState.memoryNotes || nextState.memory_items || [];
+  const memoryLog = $('system-memory-log');
+  if (memoryLog) {
+    memoryLog.innerHTML = memoryNotes.map((note, idx) => `
+      <div class="log-item">
+        <span class="time">[NOTE #${idx+1}]</span>
+        <span class="text">${escapeHtml(typeof note === 'string' ? note : (note.text || note.title))}</span>
+      </div>
+    `).join('') || '<div style="opacity:0.5; padding:10px;">Memory is empty.</div>';
+  }
+}
+
+function renderConfigWorkspace(nextState) {
+  setText('current-persona-val', nextState.persona || 'Butler');
+}
+
+function renderBottomStrip(nextState) {
+  const sys = nextState.system || {};
+  const mic = nextState.microphone || {};
+  setText('strip-cpu', `CPU ${Math.round(sys.cpu || 0)}%`);
+  setText('strip-ram', `RAM ${Math.round(sys.memory || 0)}%`);
+  setText('strip-voice-status', mic.active ? 'Recording / Listening' : 'Armed');
+  setText('strip-sync-port', `PORT ${sys.port || 8765}`);
+}
+
+function renderWhatsAppInbox(nextState) {
+  const wa = nextState.whatsapp || {};
+  const unreadList = $('wa-inbox-unread-list');
+  if (!unreadList) return;
+
+  if (wa.last_contact && wa.last_message) {
+    unreadList.innerHTML = `
+      <div class="wa-inbox-item" id="inbox-item-last">
+        <span class="sender">${escapeHtml(wa.last_contact)}</span>
+        <span class="preview">${escapeHtml(wa.last_message)}</span>
+      </div>
+    `;
+    
+    // Wire click selector
+    $('inbox-item-last')?.addEventListener('click', () => {
+      setText('inbox-active-contact', wa.last_contact);
+      setText('inbox-active-chat-id', wa.active_chat || 'Active Chat');
+      setText('inbox-last-message', wa.last_message);
+    });
+  } else {
+    unreadList.innerHTML = `<div style="font-size: 11px; opacity: 0.5; padding: 10px;">No messages in history.</div>`;
+  }
+}
+
 function renderState(nextState = {}) {
   ui.latest = nextState;
   renderConnection(nextState);
@@ -359,6 +478,17 @@ function renderState(nextState = {}) {
   renderPhone(nextState);
   renderWhatsApp(nextState);
   renderEmailSession(nextState);
+  
+  // Render new tab details
+  renderStatusChips(nextState);
+  renderLargeVision(nextState);
+  renderAgentWorkspace(nextState);
+  renderTasksWorkspace(nextState);
+  renderSystemWorkspace(nextState);
+  renderConfigWorkspace(nextState);
+  renderBottomStrip(nextState);
+  renderWhatsAppInbox(nextState);
+  
   formatClock();
 }
 
@@ -506,6 +636,25 @@ function bindEvents() {
     if (window.atlasHud?.commitEmailAction) {
       const nextState = await window.atlasHud.commitEmailAction('append');
       renderState(nextState);
+    }
+  });
+
+  // WhatsApp History Inbox Quick Reply Bindings
+  $('wa-inbox-reply-send')?.addEventListener('click', async () => {
+    const input = $('wa-inbox-reply-input');
+    const text = input?.value.trim();
+    if (!text) return;
+    
+    const contact = $('inbox-active-contact').textContent;
+    if (contact && contact !== '—') {
+      if (input) input.value = '';
+      await submitCommand(`tell ${contact} saying ${text}`);
+    }
+  });
+
+  $('wa-inbox-reply-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      $('wa-inbox-reply-send')?.click();
     }
   });
 }
