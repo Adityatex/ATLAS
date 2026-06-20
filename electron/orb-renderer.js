@@ -187,7 +187,7 @@ async function updateWindowSize() {
   } else if (state.menuOpen) {
     // Kept at 320x320
   } else {
-    await window.atlasHud.resizeOrb(120, 120, 'bottom-right');
+    await window.atlasHud.resizeOrb(150, 150, 'bottom-right');
   }
 }
 
@@ -234,23 +234,24 @@ function renderNotifications() {
     const card = document.createElement('div');
     card.className = 'notif-card interactive';
     
-    let mediaGlyph = '';
-    if (notif.messageType === 'image') mediaGlyph = '📎 Image';
-    else if (notif.messageType === 'voice') mediaGlyph = '🎤 Voice Note';
-    else if (notif.messageType === 'file') mediaGlyph = '📁 File';
+    let mediaIcon = 'message-square';
+    let mediaLabel = '';
+    if (notif.messageType === 'image') { mediaIcon = 'image'; mediaLabel = 'Image'; }
+    else if (notif.messageType === 'voice') { mediaIcon = 'mic'; mediaLabel = 'Voice Note'; }
+    else if (notif.messageType === 'file') { mediaIcon = 'paperclip'; mediaLabel = 'File'; }
 
     card.innerHTML = `
       <div class="card-glow"></div>
       <div class="notif-card-content">
         <div class="notif-top-row">
           <div class="notif-icon-box">
-            ${mediaGlyph ? '📎' : '<i data-lucide="message-square"></i>'}
+            <i data-lucide="${mediaIcon}"></i>
           </div>
           <span class="notif-sender">${notif.contactName || 'WhatsApp Message'}</span>
         </div>
         <div class="notif-divider"></div>
         <div class="notif-message-row">
-          <span class="notif-preview">${notif.preview || (mediaGlyph ? mediaGlyph : 'New message')}</span>
+          <span class="notif-preview">${notif.preview || (mediaLabel ? mediaLabel : 'New message')}</span>
           <span class="notif-time">Just now</span>
         </div>
       </div>
@@ -438,11 +439,17 @@ function updateState(nextState) {
   
   // Determine mode
   let mode = 'idle';
+  const isWorking = nextState.status === 'working' || 
+                    browser.status === 'executing' || 
+                    (pending === true) || 
+                    (typeof pending === 'string' && pending.length > 0) || 
+                    (pending && typeof pending === 'object' && Object.keys(pending).length > 0);
+
   if (nextState.connection?.status === 'disconnected') {
     mode = 'error';
   } else if (mic.active || mic.hot_mic) {
     mode = 'listening';
-  } else if (browser.status === 'executing' || pending) {
+  } else if (isWorking) {
     mode = 'working';
   } else if (wa.unread > 0) {
     mode = 'notifying';

@@ -138,6 +138,9 @@ class HudBridge:
     def show_qr(self, qr_data):
         self.set_wa_state(status="qr", qr_code=qr_data)
 
+    def hide_qr(self):
+        self.set_wa_state(status="connected", qr_code="")
+
     def set_pending_action(self, command="", category="", title="", preview="", target=""):
         with self._lock:
             self._pending_action = {
@@ -202,6 +205,9 @@ class HudBridge:
             except Exception:
                 latency = 0
 
+            wa_state = dict(self._wa_state)
+            self._wa_state["show_notifications"] = False
+
             return {
                 "connection": {
                     "status": "connected",
@@ -224,7 +230,7 @@ class HudBridge:
                 "recentEvents": list(self._recent_events),
                 "persona": self._core.persona.current if hasattr(self._core, "persona") else "butler",
                 "emailSession": self._core.get_active_email_session() if hasattr(self._core, "get_active_email_session") else None,
-                "whatsapp": dict(self._wa_state),
+                "whatsapp": wa_state,
             }
 
     def _run_server(self):

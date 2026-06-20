@@ -843,8 +843,8 @@ body.atlas-ui {
 /* Orb Core styling */
 #orb-core-container {
     position: absolute;
-    right: 10px;
-    bottom: 10px;
+    right: 20px;
+    bottom: 20px;
     width: 90px;
     height: 90px;
     display: flex;
@@ -954,8 +954,8 @@ body.atlas-ui {
 /* Unread Notification Badge */
 .orb-unread-badge {
     position: absolute;
-    top: -2px;
-    right: -2px;
+    top: 2px;
+    right: 2px;
     width: 22px;
     height: 22px;
     background: var(--orb-cyan);
@@ -1000,6 +1000,17 @@ body.atlas-ui {
 
 .state-working .orb-ring-segments {
     animation: fastRotate 1.5s linear infinite;
+    color: var(--orb-cyan);
+    filter: drop-shadow(0 0 6px var(--orb-cyan));
+}
+
+.state-working .orb-core-glow {
+    animation: breathingGlow 1.5s ease-in-out infinite;
+    box-shadow: 0 0 15px var(--orb-cyan), inset 0 0 8px var(--orb-cyan);
+}
+
+.state-working .orb-logo-svg {
+    filter: drop-shadow(0 0 8px var(--orb-cyan));
     color: var(--orb-cyan);
 }
 

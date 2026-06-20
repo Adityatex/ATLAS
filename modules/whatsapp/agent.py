@@ -483,7 +483,7 @@ class WhatsAppAgent:
 
     async def _handle_incoming_message(self, msg: dict):
         self._notifier.handle_incoming(msg)
-        self._update_hud_state()
+        self._update_hud_state(show_notifications=True)
 
     async def _handle_message_create(self, msg: dict):
         self._confirmer.check_ws_confirmation(msg)
