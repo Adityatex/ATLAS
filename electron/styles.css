@@ -12,6 +12,17 @@
     --danger-red: #ff4444;
     --success-green: #44ff44;
     
+    /* Orb Colors */
+    --orb-cyan: #00E5FF;
+    --orb-soft-cyan: #66F6FF;
+    --orb-deep-cyan: #0099B3;
+    --orb-dark-bg: #0A0F14;
+    --orb-surface: #0F1620;
+    --orb-text: #E6F6FF;
+    --orb-success: #00FFA3;
+    --orb-warning: #FFC107;
+    --orb-error: #FF4D4F;
+    
     /* Typography */
     --font-primary: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     --font-logo: 'Orbitron', sans-serif;
@@ -829,12 +840,13 @@ body.atlas-ui {
 }
 
 /* Orb Core styling */
+/* Orb Core styling */
 #orb-core-container {
     position: absolute;
     right: 10px;
     bottom: 10px;
-    width: 100px;
-    height: 100px;
+    width: 90px;
+    height: 90px;
     display: flex;
     justify-content: center;
     align-items: center;
@@ -842,183 +854,169 @@ body.atlas-ui {
     z-index: 999;
     cursor: grab;
     pointer-events: auto;
-    transition: transform var(--transition-standard);
+    transition: transform 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 #orb-core-container:active {
     cursor: grabbing;
+    transform: scale(0.92);
+    transition: transform 0.1s ease-out;
+}
+
+/* Base Orb Layers */
+.orb-outer-glow {
+    position: absolute;
+    width: 90px;
+    height: 90px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(0, 229, 255, 0.12) 0%, rgba(0, 229, 255, 0) 70%);
+    pointer-events: none;
+}
+
+.orb-ring-segments {
+    position: absolute;
+    width: 78px;
+    height: 78px;
+    color: var(--orb-deep-cyan);
+    pointer-events: none;
+    transform-origin: center center;
+    opacity: 0.85;
+    transition: color 0.4s ease, opacity 0.4s ease;
+}
+
+.orb-core-glow {
+    position: absolute;
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    box-shadow: 0 0 12px var(--orb-deep-cyan), inset 0 0 8px var(--orb-deep-cyan);
+    pointer-events: none;
+    transition: box-shadow 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .orb-core {
     position: relative;
-    width: 70px;
-    height: 70px;
+    width: 52px;
+    height: 52px;
     border-radius: 50%;
-    background: rgba(10, 20, 30, 0.85);
-    border: 2px solid rgba(0, 212, 255, 0.3);
-    box-shadow: 
-        0 0 20px rgba(0, 212, 255, 0.2),
-        inset 0 0 15px rgba(0, 212, 255, 0.2);
+    background: var(--orb-dark-bg);
     display: flex;
     justify-content: center;
     align-items: center;
     backdrop-filter: blur(12px);
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    z-index: 2;
+    transition: all 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
+    box-shadow: inset 0 0 10px rgba(0, 0, 0, 0.5);
+    border: 1px solid rgba(0, 229, 255, 0.15);
+}
+
+.orb-inner-glow {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    box-shadow: inset 0 -4px 12px rgba(0, 229, 255, 0.15);
+    pointer-events: none;
+    transition: box-shadow 0.4s ease;
 }
 
 .orb-logo-svg {
-    width: 38px;
-    height: 38px;
-    color: var(--accent-cyan);
-    filter: drop-shadow(0 0 5px var(--accent-cyan));
-    transition: all 0.3s ease;
+    width: 42px;
+    height: 42px;
+    color: var(--orb-cyan);
+    filter: drop-shadow(0 0 4px rgba(0, 229, 255, 0.6));
+    position: relative;
+    z-index: 3;
+    transition: all 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* Glowing rings */
-.orb-status-ring {
-    position: absolute;
-    width: 86px;
-    height: 86px;
-    border-radius: 50%;
-    border: 2px dashed rgba(0, 212, 255, 0.4);
-    pointer-events: none;
-    transition: all 0.3s ease;
-}
-
-.orb-pulse-ring {
-    position: absolute;
-    width: 100px;
-    height: 100px;
-    border-radius: 50%;
-    border: 1px solid rgba(0, 212, 255, 0.2);
-    pointer-events: none;
-    opacity: 0.2;
-    transition: all 0.1s ease; /* fast response to voice level */
-}
-
-/* Hover effect on Orb */
+/* Premium Hover Effects */
 #orb-core-container:hover .orb-core {
-    border-color: var(--neon-blue);
-    box-shadow: 
-        0 0 25px rgba(0, 212, 255, 0.4),
-        inset 0 0 20px rgba(0, 212, 255, 0.3);
+    background: rgba(12, 18, 25, 0.95);
+    border-color: rgba(0, 229, 255, 0.4);
+    box-shadow: 0 0 20px rgba(0, 229, 255, 0.25), inset 0 0 15px rgba(0, 229, 255, 0.15);
+}
+
+#orb-core-container:hover .orb-logo-svg {
+    color: var(--orb-soft-cyan);
+    filter: drop-shadow(0 0 8px rgba(102, 246, 255, 0.8));
     transform: scale(1.05);
 }
 
-#orb-core-container:hover .orb-status-ring {
-    border-color: var(--neon-blue);
-    transform: rotate(45deg);
+#orb-core-container:hover .orb-ring-segments {
+    color: var(--orb-cyan);
+    opacity: 1;
+}
+
+#orb-core-container:hover .orb-core-glow {
+    box-shadow: 0 0 18px var(--orb-cyan), inset 0 0 10px var(--orb-cyan);
 }
 
 /* Unread Notification Badge */
 .orb-unread-badge {
     position: absolute;
-    top: -5px;
-    right: -5px;
+    top: -2px;
+    right: -2px;
     width: 22px;
     height: 22px;
-    background: var(--danger-red);
-    border: 2px solid rgba(255, 255, 255, 0.8);
+    background: var(--orb-cyan);
+    border: 2px solid var(--orb-dark-bg);
     border-radius: 50%;
-    color: white;
-    font-size: 10px;
-    font-weight: 700;
-    font-family: var(--font-logo);
+    color: var(--orb-dark-bg);
+    font-size: 11px;
+    font-weight: 800;
+    font-family: var(--font-primary);
     display: flex;
     justify-content: center;
     align-items: center;
-    box-shadow: 0 0 10px rgba(255, 68, 68, 0.5);
     z-index: 1001;
-    animation: badgePulse 2s infinite alternate;
+    box-shadow: 0 0 10px var(--orb-cyan);
 }
 
-@keyframes badgePulse {
-    0% { transform: scale(1); box-shadow: 0 0 5px rgba(255, 68, 68, 0.5); }
-    100% { transform: scale(1.15); box-shadow: 0 0 15px rgba(255, 68, 68, 0.8); }
-}
-
-/* State mappings */
-/* 1. IDLE */
-.state-idle .orb-core {
-    border-color: rgba(0, 212, 255, 0.3);
-}
-
-/* 2. LISTENING */
-.state-listening .orb-core {
-    border-color: var(--accent-cyan);
-    box-shadow: 
-        0 0 30px rgba(0, 212, 255, 0.5),
-        inset 0 0 20px rgba(0, 212, 255, 0.3);
-}
-.state-listening .orb-status-ring {
-    border-color: var(--accent-cyan);
-    border-style: dotted;
-    animation: slowRotate 15s linear infinite;
-}
-.state-listening .orb-logo-svg {
-    color: var(--accent-cyan);
-    filter: drop-shadow(0 0 8px var(--accent-cyan));
-}
-.state-listening .orb-pulse-ring {
-    border-color: var(--accent-cyan);
-    animation: ripplePulse 1s ease-out infinite;
-}
-
-@keyframes ripplePulse {
-    0% { transform: scale(1); opacity: 0.8; }
-    100% { transform: scale(1.4); opacity: 0; }
-}
-/* 3. WORKING */
-.state-working .orb-core {
-    border-color: var(--neon-blue);
-    box-shadow: 
-        0 0 30px rgba(112, 243, 255, 0.5),
-        inset 0 0 20px rgba(112, 243, 255, 0.3);
-}
-.state-working .orb-status-ring {
-    border-color: var(--neon-blue);
-    border-style: dashed;
-    animation: fastRotate 3s linear infinite;
-}
-.state-working .orb-logo-svg {
-    color: var(--neon-blue);
-    filter: drop-shadow(0 0 8px var(--neon-blue));
+/* CSS Animations for continuous loops */
+@keyframes breathingGlow {
+    0%, 100% { opacity: 0.5; transform: scale(0.95); }
+    50% { opacity: 1; transform: scale(1.05); }
 }
 
 @keyframes fastRotate {
     100% { transform: rotate(360deg); }
 }
-@keyframes slowRotate {
-    100% { transform: rotate(360deg); }
+
+@keyframes errorPulse {
+    0%, 100% { opacity: 0.7; transform: scale(0.95); }
+    50% { opacity: 1; transform: scale(1.1); box-shadow: 0 0 20px var(--orb-error); }
 }
 
-/* 4. NOTIFYING */
-.state-notifying .orb-core {
-    animation: notifyPulse 1.5s ease-in-out infinite alternate;
+@keyframes notifyBurst {
+    0% { transform: scale(1); opacity: 0.8; }
+    50% { transform: scale(1.2); opacity: 1; }
+    100% { transform: scale(1); opacity: 0.8; }
 }
 
-@keyframes notifyPulse {
-    0% { border-color: rgba(0, 212, 255, 0.3); box-shadow: 0 0 15px rgba(0, 212, 255, 0.2); }
-    100% { border-color: var(--neon-blue); box-shadow: 0 0 30px rgba(0, 212, 255, 0.6); }
+/* State CSS - Continuous Animations */
+.state-idle .orb-outer-glow {
+    animation: breathingGlow 3s ease-in-out infinite;
 }
 
-/* 5. ERROR */
-.state-error .orb-core {
-    border-color: var(--danger-red);
-    box-shadow: 
-        0 0 30px rgba(255, 68, 68, 0.6),
-        inset 0 0 20px rgba(255, 68, 68, 0.4);
-    animation: errorFlash 1s infinite alternate;
+.state-working .orb-ring-segments {
+    animation: fastRotate 1.5s linear infinite;
+    color: var(--orb-cyan);
+}
+
+.state-notifying .orb-outer-glow {
+    animation: notifyBurst 2s ease-in-out infinite;
+    background: radial-gradient(circle, rgba(102, 246, 255, 0.3) 0%, rgba(102, 246, 255, 0) 70%);
+}
+
+.state-error .orb-core-glow {
+    animation: errorPulse 1s ease-in-out infinite;
+    box-shadow: 0 0 15px var(--orb-error), inset 0 0 10px var(--orb-error);
 }
 .state-error .orb-logo-svg {
-    color: var(--danger-red);
-    filter: drop-shadow(0 0 8px var(--danger-red));
+    color: var(--orb-error);
+    filter: drop-shadow(0 0 8px var(--orb-error));
 }
 
-@keyframes errorFlash {
-    0% { opacity: 0.6; }
-    100% { opacity: 1; }
-}
 
 /* Notification Stacking UI */
 .notification-stack-container {

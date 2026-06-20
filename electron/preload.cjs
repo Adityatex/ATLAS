@@ -22,7 +22,8 @@ contextBridge.exposeInMainWorld('atlasHud', {
     return () => ipcRenderer.removeListener('hud:summon', listener);
   },
   // Orb specific IPC
-  moveOrb: (x, y) => ipcRenderer.invoke('orb:move', x, y),
+  startOrbDrag: () => ipcRenderer.send('orb:start-drag'),
+  moveOrb: (x, y) => ipcRenderer.send('orb:move', x, y),
   resizeOrb: (w, h, anchor) => ipcRenderer.invoke('orb:resize', w, h, anchor),
   setOrbIgnoreMouse: (ignore) => ipcRenderer.invoke('orb:set-ignore-mouse', ignore),
   openHud: () => ipcRenderer.invoke('hud:summon'),

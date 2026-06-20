@@ -30,40 +30,49 @@ function refreshIcons() {
 
 // Window Mouse Ignore Handler removed because dynamic window resizing makes it unnecessary and it breaks clickability on Windows.
 
-// Dragging Logic
-orbCore.addEventListener('mousedown', (event) => {
+let dragStart = null;
+let winStart = null;
+let dragMoved = false;
+
+orbCore.addEventListener('pointerdown', (event) => {
   if (event.button !== 0) return; // Only left click for drag
-  state.isDragging = true;
-  state.dragMoved = false;
-  state.dragStart = { x: event.screenX, y: event.screenY };
-  state.winStart = { x: window.screenX, y: window.screenY };
+  dragStart = { x: event.screenX, y: event.screenY };
+  winStart = { x: window.screenX, y: window.screenY };
+  dragMoved = false;
+  orbCore.setPointerCapture(event.pointerId);
   event.preventDefault();
 });
 
-window.addEventListener('mousemove', (event) => {
-  if (!state.isDragging) return;
-  const dx = event.screenX - state.dragStart.x;
-  const dy = event.screenY - state.dragStart.y;
+orbCore.addEventListener('pointermove', (event) => {
+  if (!dragStart) return;
+  
+  const dx = event.screenX - dragStart.x;
+  const dy = event.screenY - dragStart.y;
   
   if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
-    state.dragMoved = true;
+    dragMoved = true;
   }
   
-  if (state.dragMoved) {
-    const newX = state.winStart.x + dx;
-    const newY = state.winStart.y + dy;
+  if (dragMoved) {
+    const newX = winStart.x + dx;
+    const newY = winStart.y + dy;
     if (window.atlasHud && window.atlasHud.moveOrb) {
+      // Direct, unthrottled send for zero-latency tracking
       window.atlasHud.moveOrb(newX, newY);
     }
   }
 });
 
-window.addEventListener('mouseup', () => {
-  if (!state.isDragging) return;
-  state.isDragging = false;
+orbCore.addEventListener('pointerup', (event) => {
+  if (!dragStart) return;
   
-  if (!state.dragMoved) {
-    // It's a click!
+  try {
+    orbCore.releasePointerCapture(event.pointerId);
+  } catch (e) {}
+  
+  dragStart = null;
+  
+  if (!dragMoved) {
     handleOrbClick();
   }
 });
@@ -456,14 +465,20 @@ function updateState(nextState) {
   
   // Microphone visualizer pulse scale
   const level = mic.level || 12;
-  const pulseRing = document.querySelector('.orb-pulse-ring');
-  if (pulseRing) {
+  const outerGlow = document.querySelector('.orb-outer-glow');
+  if (outerGlow) {
     if (mode === 'listening') {
-      pulseRing.style.transform = `scale(${1 + level / 120})`;
-      pulseRing.style.opacity = '0.8';
+      // If we have motion library loaded, we could use it here. For audio visualizers, raw CSS transforms are faster.
+      outerGlow.style.transform = `scale(${1 + level / 100})`;
+      outerGlow.style.opacity = '0.8';
+      outerGlow.style.transition = 'transform 0.1s ease-out';
+      // Add color change for listening mode
+      outerGlow.style.background = 'radial-gradient(circle, rgba(0, 229, 255, 0.4) 0%, rgba(0, 229, 255, 0) 70%)';
     } else {
-      pulseRing.style.transform = 'scale(1)';
-      pulseRing.style.opacity = '0.2';
+      outerGlow.style.transform = '';
+      outerGlow.style.opacity = '';
+      outerGlow.style.transition = 'all 0.3s ease';
+      outerGlow.style.background = ''; // Revert to stylesheet default
     }
   }
 

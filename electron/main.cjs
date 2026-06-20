@@ -203,6 +203,12 @@ function createOrbWindow() {
   orbWindow.on('closed', () => {
     orbWindow = null;
   });
+
+  orbWindow.on('moved', () => {
+    if (!orbWindow || orbWindow.isDestroyed()) return;
+    const [x, y] = orbWindow.getPosition();
+    saveOrbPosition({ x, y });
+  });
 }
 
 function moveToCursorDisplay() {
@@ -312,12 +318,15 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('orb:move', (_event, x, y) => {
+  let dragSaveTimeout = null;
+  ipcMain.on('orb:move', (_event, x, y) => {
     if (orbWindow && !orbWindow.isDestroyed()) {
       orbWindow.setPosition(Math.round(x), Math.round(y));
-      saveOrbPosition({ x: Math.round(x), y: Math.round(y) });
+      if (dragSaveTimeout) clearTimeout(dragSaveTimeout);
+      dragSaveTimeout = setTimeout(() => {
+        saveOrbPosition({ x: Math.round(x), y: Math.round(y) });
+      }, 500);
     }
-    return { x, y };
   });
 
   ipcMain.handle('orb:resize', (_event, width, height, anchor = 'bottom-right') => {
