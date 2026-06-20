@@ -135,6 +135,10 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
   mainWindow.on('closed', () => {
     mainWindow = null;
+    if (orbWindow && !orbWindow.isDestroyed()) {
+      orbWindow.close();
+    }
+    app.quit();
   });
 }
 
@@ -220,6 +224,8 @@ function summonHud() {
 }
 
 app.whenReady().then(() => {
+  ipcMain.handle('hud:summon', summonHud);
+
   ipcMain.handle('hud:submit-command', async (_event, command) => {
     if (!command || !command.trim()) {
       return defaultState();

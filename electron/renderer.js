@@ -4,6 +4,8 @@ const ui = {
   dormant: false,
   clickThrough: false,
   voicePhase: 0,
+  notifications: [],
+  panelCollapsed: false,
 };
 
 function $(id) {
@@ -441,6 +443,77 @@ function renderBottomStrip(nextState) {
   setText('strip-sync-port', `PORT ${sys.port || 8765}`);
 }
 
+function timeAgo(ms) {
+  const seconds = Math.floor((Date.now() - ms) / 1000);
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `Yesterday`;
+}
+
+function renderMainNotifications(nextState) {
+  const wa = nextState.whatsapp || {};
+  if (wa.show_notifications && wa.last_message && wa.last_contact) {
+    const existing = ui.notifications.find(n => n.preview === wa.last_message && n.contactName === wa.last_contact);
+    if (!existing) {
+      ui.notifications.push({
+        id: Date.now().toString(),
+        contactName: wa.last_contact,
+        preview: wa.last_message,
+        timestamp: Date.now(),
+        read: false
+      });
+    }
+  }
+
+  const list = $('main-notif-list');
+  if (!list) return;
+
+  if (ui.notifications.length === 0) {
+    list.innerHTML = `<div style="font-size: 11px; opacity: 0.5; padding: 10px;">No notifications.</div>`;
+    const countEl = $('main-notif-unread-count');
+    if (countEl) countEl.textContent = '0 unread';
+    return;
+  }
+
+  const unreadCount = ui.notifications.filter(n => !n.read).length;
+  const countEl = $('main-notif-unread-count');
+  if (countEl) countEl.textContent = `${unreadCount} unread`;
+
+  // Render recent first
+  list.innerHTML = ui.notifications.slice().reverse().map(notif => `
+    <div class="panel-notif-item ${notif.read ? 'read' : 'unread'}">
+      <div class="panel-notif-top">
+        <span class="panel-notif-contact">
+          <span class="dot"></span> ${escapeHtml(notif.contactName.substring(0, 20))}${notif.contactName.length > 20 ? '…' : ''}
+        </span>
+        <span class="panel-notif-time">${timeAgo(notif.timestamp)}</span>
+      </div>
+      <div class="panel-notif-line"></div>
+      <div class="panel-notif-preview">${escapeHtml(notif.preview)}</div>
+      ${!notif.read ? `
+      <div class="panel-notif-actions">
+        <button class="pn-btn" onclick="openReply('${escapeHtml(notif.contactName)}')">[Reply]</button>
+        <button class="pn-btn" onclick="dismissMainNotif('${notif.id}')">[Dismiss]</button>
+      </div>` : `<div class="panel-notif-actions"><span style="opacity:0.5; font-size:10px;">(dismissed)</span></div>`}
+    </div>
+  `).join('');
+}
+
+window.dismissMainNotif = (id) => {
+  const notif = ui.notifications.find(n => n.id === id);
+  if (notif) notif.read = true;
+  renderMainNotifications(ui.latest || {});
+};
+
+window.openReply = (contact) => {
+  if (window.atlasHud && window.atlasHud.submitCommand) {
+    window.atlasHud.submitCommand(`reply to ${contact}`);
+  }
+};
+
 function renderWhatsAppInbox(nextState) {
   const wa = nextState.whatsapp || {};
   const unreadList = $('wa-inbox-unread-list');
@@ -488,6 +561,7 @@ function renderState(nextState = {}) {
   renderConfigWorkspace(nextState);
   renderBottomStrip(nextState);
   renderWhatsAppInbox(nextState);
+  renderMainNotifications(nextState);
   
   formatClock();
 }
@@ -656,6 +730,37 @@ function bindEvents() {
     if (e.key === 'Enter') {
       $('wa-inbox-reply-send')?.click();
     }
+  });
+
+  $('notif-collapse-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    ui.panelCollapsed = !ui.panelCollapsed;
+    const body = $('notif-panel-body');
+    const btn = $('notif-collapse-btn');
+    if (body) {
+      if (ui.panelCollapsed) {
+        body.style.maxHeight = '0px';
+        body.style.marginTop = '0px';
+        body.style.paddingTop = '0px';
+        body.style.borderTop = 'none';
+        btn.textContent = '[+]';
+      } else {
+        body.style.maxHeight = '500px';
+        body.style.marginTop = '';
+        body.style.paddingTop = '';
+        body.style.borderTop = '';
+        btn.textContent = '[−]';
+      }
+    }
+  });
+
+  $('notif-panel-header')?.addEventListener('click', () => {
+    $('notif-collapse-btn')?.click();
+  });
+
+  $('main-notif-mark-read')?.addEventListener('click', () => {
+    ui.notifications.forEach(n => n.read = true);
+    renderMainNotifications(ui.latest || {});
   });
 }
 

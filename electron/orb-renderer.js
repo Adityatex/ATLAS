@@ -28,13 +28,7 @@ function refreshIcons() {
   }
 }
 
-// Window Mouse Ignore Handler for Click-through
-window.addEventListener('mousemove', (event) => {
-  const isOverInteractive = event.target.closest('.interactive');
-  if (window.atlasHud && window.atlasHud.setOrbIgnoreMouse) {
-    window.atlasHud.setOrbIgnoreMouse(!isOverInteractive);
-  }
-});
+// Window Mouse Ignore Handler removed because dynamic window resizing makes it unnecessary and it breaks clickability on Windows.
 
 // Dragging Logic
 orbCore.addEventListener('mousedown', (event) => {
@@ -191,6 +185,15 @@ async function updateWindowSize() {
 function startNotifTimer(notif) {
   if (notif.timerId) return;
   notif.startedAt = Date.now();
+  
+  const fill = document.getElementById('progress-fill-' + notif.id);
+  if (fill) {
+    fill.style.transition = `width ${notif.timeLeft}ms linear`;
+    // Force reflow
+    void fill.offsetWidth;
+    fill.style.width = '0%';
+  }
+  
   notif.timerId = setTimeout(() => {
     dismissNotification(notif.id);
   }, notif.timeLeft);
@@ -202,6 +205,13 @@ function pauseNotifTimer(notif) {
   notif.timerId = null;
   notif.timeLeft -= (Date.now() - notif.startedAt);
   if (notif.timeLeft < 1000) notif.timeLeft = 1000;
+  
+  const fill = document.getElementById('progress-fill-' + notif.id);
+  if (fill) {
+    const computedWidth = window.getComputedStyle(fill).width;
+    fill.style.transition = 'none';
+    fill.style.width = computedWidth;
+  }
 }
 
 // Notification Cards Handler
@@ -222,21 +232,34 @@ function renderNotifications() {
 
     card.innerHTML = `
       <div class="card-glow"></div>
-      <div class="notif-card-header">
-        <span class="notif-sender">${notif.contactName || 'WhatsApp Message'}</span>
-        <span class="notif-source">whatsapp</span>
-      </div>
-      <div class="notif-card-body">
-        ${mediaGlyph ? `<span class="media-badge">${mediaGlyph}</span>` : ''}
-        <p class="notif-preview">${notif.preview || ''}</p>
+      <div class="notif-card-content">
+        <div class="notif-top-row">
+          <div class="notif-icon-box">
+            ${mediaGlyph ? '📎' : '<i data-lucide="message-square"></i>'}
+          </div>
+          <span class="notif-sender">${notif.contactName || 'WhatsApp Message'}</span>
+        </div>
+        <div class="notif-divider"></div>
+        <div class="notif-message-row">
+          <span class="notif-preview">${notif.preview || (mediaGlyph ? mediaGlyph : 'New message')}</span>
+          <span class="notif-time">Just now</span>
+        </div>
       </div>
       <div class="notif-card-actions">
-        <button class="notif-action-btn reply-btn"><i data-lucide="message-square"></i> Reply</button>
-        <button class="notif-action-btn dismiss-btn"><i data-lucide="x"></i> Dismiss</button>
+        <button class="notif-action-btn open-btn">OPEN</button>
+        <button class="notif-action-btn reply-btn">REPLY</button>
+        <button class="notif-action-btn dismiss-btn"><i data-lucide="x"></i></button>
+      </div>
+      <div class="notif-progress-bar">
+        <div class="notif-progress-fill" id="progress-fill-${notif.id}" style="width: ${(notif.timeLeft / 15000) * 100}%;"></div>
       </div>
     `;
     
     // Wire actions
+    card.querySelector('.open-btn').addEventListener('click', () => {
+      if (window.atlasHud && window.atlasHud.openHud) window.atlasHud.openHud();
+      dismissNotification(notif.id);
+    });
     card.querySelector('.reply-btn').addEventListener('click', () => {
       openComposer(notif.contactName, notif.id || notif.chat_id || notif.contactName);
     });
@@ -269,15 +292,28 @@ function dismissNotification(id) {
   updateWindowSize();
 }
 
+// Tone cycling
+const TONES = ['casual', 'formal', 'urgent'];
+let currentToneIndex = 0;
+
 // Reply Composer
 function openComposer(contactName, chatId) {
   state.composerOpen = true;
   state.activeReplyChatId = chatId;
   state.activeReplyContactName = contactName;
   
-  $('composer-title').innerHTML = `<i data-lucide="message-square"></i> Reply to ${contactName}`;
+  $('composer-title').textContent = `REPLY TO ${contactName.toUpperCase()}`;
   $('composer-textarea').value = '';
-  $('composer-char-count').textContent = '0 / 500';
+  $('composer-char-count').textContent = '0 chars';
+  $('composer-char-count').style.color = 'var(--accent-cyan)';
+  
+  currentToneIndex = 0;
+  $('composer-tone-indicator').textContent = TONES[currentToneIndex];
+  
+  $('composer-recording-ui').style.display = 'none';
+  $('composer-voice-status').textContent = 'Voice: Ready';
+  $('composer-attach-status').textContent = 'Attach: 0 files';
+  
   replyComposer.style.display = 'flex';
   
   updateWindowSize();
@@ -296,14 +332,55 @@ $('composer-close-btn').addEventListener('click', closeComposer);
 
 $('composer-textarea').addEventListener('input', (e) => {
   const len = e.target.value.length;
-  $('composer-char-count').textContent = `${len} / 500`;
+  const countEl = $('composer-char-count');
+  countEl.textContent = `${len} chars`;
+  if (len > 4096) {
+    countEl.style.color = 'var(--danger-red)';
+  } else if (len > 400) {
+    countEl.style.color = '#ffaa00'; // Amber
+  } else {
+    countEl.style.color = 'var(--accent-cyan)';
+  }
+});
+
+$('composer-tone-indicator')?.addEventListener('click', () => {
+  currentToneIndex = (currentToneIndex + 1) % TONES.length;
+  $('composer-tone-indicator').textContent = TONES[currentToneIndex];
+});
+
+let isRecording = false;
+let recordingTimer = null;
+let recordingTime = 0;
+
+$('composer-voice-btn')?.addEventListener('click', () => {
+  isRecording = !isRecording;
+  if (isRecording) {
+    $('composer-recording-ui').style.display = 'flex';
+    $('composer-voice-btn').classList.add('recording-active');
+    $('composer-voice-status').textContent = 'Voice: Recording...';
+    $('composer-textarea').disabled = true;
+    recordingTime = 0;
+    $('recording-time').textContent = '0:00';
+    recordingTimer = setInterval(() => {
+      recordingTime++;
+      const m = Math.floor(recordingTime / 60);
+      const s = recordingTime % 60;
+      $('recording-time').textContent = `${m}:${s.toString().padStart(2, '0')}`;
+    }, 1000);
+  } else {
+    $('composer-recording-ui').style.display = 'none';
+    $('composer-voice-btn').classList.remove('recording-active');
+    $('composer-voice-status').textContent = `Voice: Attached (${Math.floor(recordingTime/60)}:${(recordingTime%60).toString().padStart(2, '0')})`;
+    $('composer-textarea').disabled = false;
+    clearInterval(recordingTimer);
+  }
 });
 
 $('composer-send-btn').addEventListener('click', async () => {
   const text = $('composer-textarea').value.trim();
-  if (!text) return;
+  if (!text && !recordingTime) return;
   
-  const tone = $('composer-tone').value;
+  const tone = TONES[currentToneIndex];
   
   if (window.atlasHud && window.atlasHud.sendWhatsappReply) {
     const nextState = await window.atlasHud.sendWhatsappReply({
